@@ -1,4 +1,5 @@
-#![allow(dead_code)]
+// I am writing this like a public library (For Fun And For Profit), which means there are methods that never get used.
+#![expect(dead_code)]
 
 pub mod build;
 pub mod error;
@@ -30,6 +31,12 @@ struct Node {
 struct RowHeader {
     /// This row's index.
     index: RowIndex,
+    /// The index of the first node in this row.
+    ///
+    /// Here, [`NodeIndex::ROOT`] is used as a sentinel value to denote an empty row (because the root node does not
+    /// exist in any row). This avoids needing to introduce a 4-byte padded `Option`, keeping the size of the struct
+    /// down, and avoids needing to introduce a second sentinel constant for `NodeIndex`.
+    node: NodeIndex,
     /// Whether or not this row is currently being used in the solution. Used for debugging.
     #[cfg(debug_assertions)]
     chosen: bool,
@@ -47,33 +54,17 @@ struct ColHeader {
     node: NodeIndex,
 }
 
-impl ColHeader {
-    /// Gets the index of this column.
-    pub fn index(&self) -> ColIndex {
-        self.index
-    }
-}
-
 impl RowHeader {
-    /// Gets the index of this row.
-    pub fn index(&self) -> RowIndex {
-        self.index
+    #[cfg(debug_assertions)]
+    fn choose_assert(&mut self) {
+        assert!(self.chosen == false, "attempted to remove row already-removed row {}", self.index.to_usize());
+        self.chosen = true;
     }
 
     #[cfg(debug_assertions)]
-    fn assert_unchosen(&mut self) {
-        match self.chosen {
-            true => panic!("attempted to use the same row twice in the same solution"),
-            false => self.chosen = true,
-        };
-    }
-
-    #[cfg(debug_assertions)]
-    fn assert_chosen(&mut self) {
-        match self.chosen {
-            false => panic!("attempted to restore the same row more than once"),
-            true => self.chosen = false,
-        }
+    fn unchoose_assert(&mut self) {
+        assert!(self.chosen == true, "attempted to restore already-restored row {}", self.index.to_usize());
+        self.chosen = false;
     }
 }
 
@@ -173,7 +164,7 @@ index_conversions! {
 impl Debug for NodeIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if *self == Self::ROOT {
-            write!(f, "NodeIndex::ROOT")
+            write!(f, "NodeIndex(ROOT)")
         } else {
             write!(f, "NodeIndex({})", self.0)
         }
@@ -183,7 +174,7 @@ impl Debug for NodeIndex {
 impl Debug for ColIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if *self == Self::NONE {
-            write!(f, "ColIndex::NONE")
+            write!(f, "ColIndex(NONE)")
         } else {
             write!(f, "ColIndex({})", self.0)
         }
@@ -193,7 +184,7 @@ impl Debug for ColIndex {
 impl Debug for RowIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if *self == Self::NONE {
-            write!(f, "RowIndex::NONE")
+            write!(f, "RowIndex(NONE)")
         } else {
             write!(f, "RowIndex({})", self.0)
         }
@@ -417,6 +408,9 @@ impl Matrix {
     }
 
     fn choose_row(&mut self, r: NodeIndex) {
+        #[cfg(debug_assertions)]
+        self.row_header_mut(self.node(r).row).choose_assert();
+
         let mut j = r;
         loop {
             self.remove_up_down(j);
@@ -437,6 +431,9 @@ impl Matrix {
     }
 
     fn unchoose_row(&mut self, r: NodeIndex) {
+        #[cfg(debug_assertions)]
+        self.row_header_mut(self.node(r).row).unchoose_assert();
+
         let mut j = r;
         loop {
             let header = self.column_for_node_mut(j);

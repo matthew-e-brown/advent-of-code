@@ -80,11 +80,6 @@ pub struct Column {
     pub count: usize,
 
     /// Whether or not this column represents an optional or a required constraint.
-    ///
-    /// In a given problem, optional constraints **may** be met **at most** [`count`] times; required constraints
-    /// **must** be met **exactly** [`count`] times.
-    ///
-    /// [`count`]: Self::count
     pub optional: bool,
 }
 
@@ -119,6 +114,37 @@ impl Column {
 impl Default for Column {
     fn default() -> Self {
         Self::required().with_count(1)
+    }
+}
+
+impl ColHeader {
+    fn new(col_idx: ColIndex, node_idx: NodeIndex, count: usize) -> Self {
+        ColHeader {
+            index: col_idx,
+            node: node_idx,
+            count,
+            choices: 0,
+        }
+    }
+}
+
+impl RowHeader {
+    fn new(row_idx: RowIndex, node_idx: NodeIndex) -> Self {
+        RowHeader {
+            index: row_idx,
+            node: node_idx,
+            #[cfg(debug_assertions)]
+            chosen: false,
+        }
+    }
+
+    fn new_empty(index: RowIndex) -> Self {
+        RowHeader {
+            index,
+            node: NodeIndex::ROOT,
+            #[cfg(debug_assertions)]
+            chosen: false,
+        }
     }
 }
 
@@ -178,12 +204,7 @@ impl HeaderBuilder {
         }
 
         self.nodes.push(node);
-        self.col_headers.push(ColHeader {
-            count: column.count,
-            choices: 0,
-            index: col_idx,
-            node: node_idx,
-        });
+        self.col_headers.push(ColHeader::new(col_idx, node_idx, column.count));
 
         Ok(())
     }
@@ -296,12 +317,26 @@ impl MatrixBuilder {
         self.row_headers.len()
     }
 
-    /// Reserves capacity for at least `additional` more rows.
-    pub fn reserve(&mut self, additional: usize) {
+    /// Reserves capacity for at least `additional` more row **headers.**
+    ///
+    /// This method is called automatically by methods of this builder that insert multiple rows at once.
+    ///
+    /// Note that this method does **not** reserve any capacity for the nodes that actually make up rows; there is
+    /// simply no good way to estimate how many nodes will be in each upcoming row. When this number is known, see
+    /// [`reserve_nodes`].
+    ///
+    /// [`reserve_nodes`]: Self::reserve_nodes
+    pub fn reserve_rows(&mut self, additional: usize) {
         self.row_headers.reserve(additional);
-        // Sadly, there isn't really a good way to determine how many nodes to reserve space for... just about any
-        // heuristic we pick here will probably just get in the way of the built-in geometric growth.
-        /* self.nodes.reserve(additional); */
+    }
+
+    /// Reserves capacity for at least `additional` more nodes.
+    ///
+    /// This method is not called automatically by the builder, since there is no reliable way to estimate the number of
+    /// incoming nodes based on the number of incoming rows. This method is useful for cases where the number of nodes
+    /// per upcoming row is known in advance.
+    pub fn reserve_nodes(&mut self, additional: usize) {
+        self.nodes.reserve(additional);
     }
 
     /// Attempts to add a new row to the [`Matrix`], returning an error of an overflow occurs.
@@ -314,14 +349,15 @@ impl MatrixBuilder {
     /// [`Self::num_columns`]).
     pub fn try_push_row<R: Row>(&mut self, row: R) -> Result<(), MatrixOverflowError> {
         let new_row_idx = RowIndex::try_from(self.row_headers.len())?;
-        self.row_headers.push(RowHeader {
-            index: new_row_idx,
-            #[cfg(debug_assertions)]
-            chosen: false,
-        });
 
         // Once we get to the end of the row, we will need to point the `right` pointer of the last node back around to
-        // the first one, and vice versa.
+        // the first one, and vice versa. That means we need to know both what the first index pushed to this row was
+        // and what the last one was.
+        //
+        // In theory, we can calculate `first_idx` right now, since it's just `nodes.len()`. But, *just in case* we're
+        // right before the overflow limit, we only want to trigger an error in the event this row actually has any
+        // nodes. What are the odds somebody actually tries to push an empty row right before they overflow the node
+        // count? Practically zero. But it never hurts to be technically correct!
         let mut first_idx = None;
         let mut prev_idx = None;
         for col_idx in row.column_indices() {
@@ -370,11 +406,9 @@ impl MatrixBuilder {
         if let Some((first, last)) = first_idx.zip(prev_idx) {
             self.nodes[last.to_usize()].right = first;
             self.nodes[first.to_usize()].left = last;
+            self.row_headers.push(RowHeader::new(new_row_idx, first));
         } else {
-            // If we didn't put anything in the row, we can technically pop the header off: it will never be needed.
-            // however, since we're going to allow accessing things using indices, we want to avoid silently removing an
-            // index the user may think got added.
-            /* row_headers.pop(); */
+            self.row_headers.push(RowHeader::new_empty(new_row_idx));
         }
 
         Ok(())
@@ -409,7 +443,7 @@ impl MatrixBuilder {
             (min, None) => min,
         };
 
-        self.reserve(est_len);
+        self.reserve_rows(est_len);
         for row in rows {
             self.try_push_row(row)?;
         }
