@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 
-use super::error::MatrixOverflowError;
+use super::error::BuildError;
 use super::*;
 
 /// The first stage in building a DLX [`Matrix`]. Builds the list of columns in the matrix.
@@ -198,11 +198,11 @@ impl HeaderBuilder {
     ///
     /// The current implementation indexes columns with [`u32`], and uses [`u32::MAX`] as a sentinel value. This makes
     /// `u32::MAX - 1` the maximum number of columns allowed. This may change in the future.
-    pub fn try_push_column(&mut self, column: Column) -> Result<(), MatrixOverflowError> {
+    pub fn try_push_column(&mut self, column: Column) -> Result<(), BuildError> {
         // Each step, we reach backwards to the last non-optional node and link it to the newest node.
         let row_idx = RowIndex::NONE;
-        let col_idx = ColIndex::try_from(self.col_headers.len())?;
-        let node_idx = NodeIndex::try_from(self.nodes.len()).unwrap(); // Cannot fail if `col_idx` succeeded
+        let col_idx = ColIndex::try_from_usize(self.col_headers.len()).ok_or(BuildError::col_limit())?;
+        let node_idx = NodeIndex::try_from_usize(self.nodes.len()).unwrap(); // Cannot fail if `col_idx` succeeded
 
         // Create a node for an optional column first (i.e., it points to itself in al directions). Then, if it's
         // non-optional, update its left/right pointers.
@@ -217,7 +217,7 @@ impl HeaderBuilder {
 
         if !column.optional {
             node.left = self.prev_required_idx;
-            self.nodes[self.prev_required_idx.to_usize()].right = node_idx;
+            self.nodes[self.prev_required_idx.index()].right = node_idx;
             self.prev_required_idx = node_idx;
         }
 
@@ -232,7 +232,7 @@ impl HeaderBuilder {
     ///
     /// The current implementation indexes columns with [`u32`], and uses [`u32::MAX`] as a sentinel value. This makes
     /// `u32::MAX - 1` the maximum number of columns allowed. This may change in the future.
-    pub fn try_extend_columns(&mut self, columns: impl IntoIterator<Item = Column>) -> Result<(), MatrixOverflowError> {
+    pub fn try_extend_columns(&mut self, columns: impl IntoIterator<Item = Column>) -> Result<(), BuildError> {
         let columns = columns.into_iter();
         let est_len = match columns.size_hint() {
             (_, Some(max)) => max,
@@ -308,7 +308,7 @@ impl HeaderBuilder {
         } = self;
 
         // To finish up, connect the end of the chain of headers back to the start:
-        nodes[prev_required_idx.to_usize()].right = NodeIndex::ROOT;
+        nodes[prev_required_idx.index()].right = NodeIndex::ROOT;
         nodes[0].left = prev_required_idx; // 0 = root node
 
         // To add rows, the MatrixBuilder maintains a list of which node was the most recently pushed for any given
@@ -369,8 +369,8 @@ impl MatrixBuilder {
     ///
     /// This function will panic if one of the specified column indices is out of bounds (greater than
     /// [`Self::num_columns`]).
-    pub fn try_push_row<R: Row>(&mut self, row: R) -> Result<(), MatrixOverflowError> {
-        let new_row_idx = RowIndex::try_from(self.row_headers.len())?;
+    pub fn try_push_row<R: Row>(&mut self, row: R) -> Result<(), BuildError> {
+        let new_row_idx = RowIndex::try_from_usize(self.row_headers.len()).ok_or(BuildError::row_limit())?;
 
         // Once we get to the end of the row, we will need to point the `right` pointer of the last node back around to
         // the first one, and vice versa. That means we need to know both what the first index pushed to this row was
@@ -390,8 +390,8 @@ impl MatrixBuilder {
         // If we inserted at least one node, then the last node of the row needs to now point back around to the first
         // node, and it needs to point left to the last one.
         if let Some((first, last)) = first_in_row.zip(last_in_row) {
-            self.nodes[last.to_usize()].right = first;
-            self.nodes[first.to_usize()].left = last;
+            self.nodes[last.index()].right = first;
+            self.nodes[first.index()].left = last;
             self.row_headers.push(RowHeader::new(new_row_idx, first));
         } else {
             self.row_headers.push(RowHeader::new_empty(new_row_idx));
@@ -408,7 +408,7 @@ impl MatrixBuilder {
         row_idx: RowIndex,
         col_idx: usize,
         prev_in_row: Option<NodeIndex>,
-    ) -> Result<NodeIndex, MatrixOverflowError> {
+    ) -> Result<NodeIndex, BuildError> {
         // Check what the most recent node at the bottom of this column was.
         let Some(&prev_in_col) = self.col_stack.get(col_idx) else {
             let n = self.num_columns();
@@ -417,20 +417,20 @@ impl MatrixBuilder {
 
         // Does the most recent node in this column already belong to this newest row? If so, a previous iteration of
         // the loop added it; this index is a duplicate.
-        if self.nodes[prev_in_col.to_usize()].row == row_idx {
+        if self.nodes[prev_in_col.index()].row == row_idx {
             // This can only happen if at least one other node has been pushed to the row, so it's safe to unwrap here.
             return Ok(prev_in_row.unwrap());
         }
 
         let col_head = &mut self.col_headers[col_idx]; // Bounds of `col_idx` were checked above on `col_stack`
-        let this_node_idx = NodeIndex::try_from(self.nodes.len())?;
+        let this_node_idx = NodeIndex::try_from_usize(self.nodes.len()).ok_or(BuildError::node_limit())?;
 
         // Is there at least one other node in this row yet? If so, reach over and update their `right` to point to us.
         // Then, we point left to them. Otherwise, we simply point left at ourselves (since we're the first, and
         // currently only, node, and want to wrap around the left edge).
         let left_node_idx = match prev_in_row {
             Some(prev_idx) => {
-                self.nodes[prev_idx.to_usize()].right = this_node_idx;
+                self.nodes[prev_idx.index()].right = this_node_idx;
                 prev_idx
             },
             None => this_node_idx,
@@ -447,7 +447,7 @@ impl MatrixBuilder {
 
         col_head.choices += 1;
 
-        self.nodes[prev_in_col.to_usize()].down = this_node_idx;
+        self.nodes[prev_in_col.index()].down = this_node_idx;
         self.col_stack[col_idx] = this_node_idx;
 
         Ok(this_node_idx)
@@ -475,7 +475,7 @@ impl MatrixBuilder {
     ///
     /// This function will panic if any of the specified column indices in any of the rows are out of bounds (greater
     /// than [`Self::num_columns`]).
-    pub fn try_extend_rows<R: Row>(&mut self, rows: impl IntoIterator<Item = R>) -> Result<(), MatrixOverflowError> {
+    pub fn try_extend_rows<R: Row>(&mut self, rows: impl IntoIterator<Item = R>) -> Result<(), BuildError> {
         let rows = rows.into_iter();
         let est_len = match rows.size_hint() {
             (_, Some(max)) => max,
@@ -532,10 +532,10 @@ impl MatrixBuilder {
         // Once all rows have been placed, the last step is to loop down the column headers one last time and connect
         // them up to the things at the bottom of each column.
         for node_idx in col_stack {
-            let node = &mut nodes[node_idx.to_usize()];
-            let head_idx = col_headers[node.column.to_usize()].node;
+            let node = &mut nodes[node_idx.index()];
+            let head_idx = col_headers[node.column.index()].node;
             node.down = head_idx;
-            nodes[head_idx.to_usize()].up = node_idx;
+            nodes[head_idx.index()].up = node_idx;
         }
 
         Matrix {
@@ -548,11 +548,11 @@ impl MatrixBuilder {
 
 /// Common place to write down the panic messages for matrix overflow errors.
 #[inline(always)]
-fn handle_overflow(err: MatrixOverflowError) -> ! {
+fn handle_overflow(err: BuildError) -> ! {
     match err.kind() {
-        super::error::MatrixOverflowKind::Rows => panic!("number of rows exceeded maximum allowed value"),
-        super::error::MatrixOverflowKind::Cols => panic!("number of columns exceeded maximum allowed value"),
-        super::error::MatrixOverflowKind::Nodes => panic!("number of nodes exceeded maximum allowed value"),
+        super::error::BuildErrorKind::RowLimit => panic!("number of rows exceeded maximum allowed value"),
+        super::error::BuildErrorKind::ColLimit => panic!("number of columns exceeded maximum allowed value"),
+        super::error::BuildErrorKind::NodeLimit => panic!("number of nodes exceeded maximum allowed value"),
     }
 }
 

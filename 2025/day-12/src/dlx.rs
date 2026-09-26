@@ -59,13 +59,13 @@ struct ColHeader {
 impl RowHeader {
     #[cfg(debug_assertions)]
     fn choose_assert(&mut self) {
-        assert!(self.chosen == false, "attempted to remove row already-removed row {}", self.index.to_usize());
+        assert!(self.chosen == false, "attempted to remove row already-removed row {}", self.index.index());
         self.chosen = true;
     }
 
     #[cfg(debug_assertions)]
     fn unchoose_assert(&mut self) {
-        assert!(self.chosen == true, "attempted to restore already-restored row {}", self.index.to_usize());
+        assert!(self.chosen == true, "attempted to restore already-restored row {}", self.index.index());
         self.chosen = false;
     }
 }
@@ -73,8 +73,16 @@ impl RowHeader {
 /// An index into [`Matrix::nodes`].
 ///
 /// These are used as the main links to create the linked-lattice between the nodes.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct NodeIndex(pub u32);
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Hash)]
+struct NodeIndex(u32);
+
+/// An index that refers to a specific column in a [`Matrix`].
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Hash)]
+struct ColIndex(u32);
+
+/// An index that refers to a specific row in a [`Matrix`].
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Hash)]
+struct RowIndex(u32);
 
 impl NodeIndex {
     /// The index of the root node. Always zero.
@@ -82,117 +90,58 @@ impl NodeIndex {
 
     /// The maximum valid node index.
     pub const MAX: NodeIndex = NodeIndex(u32::MAX);
-
-    pub const fn to_usize(self) -> usize {
-        self.0 as usize
-    }
 }
 
-/// An index that refers to a specific column in a [`Matrix`][Matrix].
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct ColIndex(pub u32);
-
 impl ColIndex {
-    /// The [`ColIndex`] used by the root node (`h`) to denote that it does not have a column header.
+    /// The column index used by the root node to denote that it does not have a column header.
     pub const NONE: ColIndex = ColIndex(u32::MAX);
 
     /// The maximum valid column index.
     pub const MAX: ColIndex = ColIndex(u32::MAX - 1);
-
-    pub const fn to_usize(self) -> usize {
-        self.0 as usize
-    }
 }
 
-/// An index that refers to a specific row in a [`Matrix`][Matrix].
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct RowIndex(pub u32);
-
 impl RowIndex {
-    /// The [`RowIndex`] used by the nodes in the header row to denote that they do not have a row header.
+    /// The row index used by the nodes in the header row to denote that they do not have a row header.
     pub const NONE: RowIndex = RowIndex(u32::MAX);
 
     /// The maximum valid row index.
     pub const MAX: RowIndex = RowIndex(u32::MAX - 1);
-
-    pub const fn to_usize(self) -> usize {
-        self.0 as usize
-    }
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, thiserror::Error)]
-#[error("node index too high: overflow occurred")]
-pub struct NodeOverflowError;
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, thiserror::Error)]
-#[error("column index too high: overflow occurred")]
-pub struct ColOverflowError;
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, thiserror::Error)]
-#[error("rows index too high: overflow occurred")]
-pub struct RowOverflowError;
-
-macro_rules! index_conversions {
-    ($($wrapper:ident as $inner:ty, $err_name:ident;)*) => {
-        $(
-            impl From<$wrapper> for usize {
-                fn from(index: $wrapper) -> usize {
-                    index.to_usize()
-                }
+macro_rules! index_impl {
+    ($name:ident) => {
+        index_impl!($name; @debug_as());
+    };
+    ($name:ident; $(@debug_as($debug_val:expr => $debug_as:literal)),*$(,)?) => {
+        impl $name {
+            pub(super) const fn index(self) -> usize {
+                self.0 as usize
             }
 
-            impl TryFrom<usize> for $wrapper {
-                type Error = $err_name;
-
-                fn try_from(n: usize) -> Result<$wrapper, $err_name> {
-                    if n > (($wrapper::MAX).0 as usize) {
-                        Err($err_name)
-                    } else {
-                        Ok($wrapper(n as $inner))
-                    }
+            pub(super) const fn try_from_usize(i: usize) -> Option<$name> {
+                if i <= ($name::MAX.0 as usize) {
+                    Some($name(i as u32))
+                } else {
+                    None
                 }
             }
-        )*
+        }
+
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                $(if *self == $debug_val {
+                    return write!(f, $debug_as);
+                })*
+
+                write!(f, concat!(stringify!($name), "({})"), self.0)
+            }
+        }
     };
 }
 
-index_conversions! {
-    NodeIndex as u32, NodeOverflowError;
-    ColIndex as u32, ColOverflowError;
-    RowIndex as u32, RowOverflowError;
-}
-
-// For debugging, always print indices with no indentation or any other special formatting.
-impl Debug for NodeIndex {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if *self == Self::ROOT {
-            write!(f, "NodeIndex(ROOT)")
-        } else {
-            write!(f, "NodeIndex({})", self.0)
-        }
-    }
-}
-
-impl Debug for ColIndex {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if *self == Self::NONE {
-            write!(f, "ColIndex(NONE)")
-        } else {
-            write!(f, "ColIndex({})", self.0)
-        }
-    }
-}
-
-impl Debug for RowIndex {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if *self == Self::NONE {
-            write!(f, "RowIndex(NONE)")
-        } else {
-            write!(f, "RowIndex({})", self.0)
-        }
-    }
-}
-
+index_impl!(NodeIndex; @debug_as(Self::ROOT => "NodeIndex::ROOT"));
+index_impl!(ColIndex; @debug_as(Self::NONE => "ColIndex::NONE"));
+index_impl!(RowIndex; @debug_as(Self::NONE => "RowIndex::NONE"));
 
 impl Matrix {
     pub fn search(&mut self) -> Option<Vec<usize>> {
@@ -240,7 +189,7 @@ impl Matrix {
         F: FnMut(usize) -> usize,
     {
         for i in 0..self.col_headers.len() {
-            let col_idx = ColIndex::try_from(i).unwrap(); // Cannot be more than ColIndex::MAX headers
+            let col_idx = ColIndex::try_from_usize(i).unwrap(); // col_headers.len() <= ColIndex::MAX
 
             let old_count = self.col_headers[i].count;
             let new_count = f(i);
@@ -274,27 +223,27 @@ impl Matrix {
     }
 
     fn node(&self, i: NodeIndex) -> &Node {
-        &self.nodes[i.to_usize()]
+        &self.nodes[i.index()]
     }
 
     fn node_mut(&mut self, i: NodeIndex) -> &mut Node {
-        &mut self.nodes[i.to_usize()]
+        &mut self.nodes[i.index()]
     }
 
     fn column(&self, i: ColIndex) -> &ColHeader {
-        &self.col_headers[i.to_usize()]
+        &self.col_headers[i.index()]
     }
 
     fn column_mut(&mut self, i: ColIndex) -> &mut ColHeader {
-        &mut self.col_headers[i.to_usize()]
+        &mut self.col_headers[i.index()]
     }
 
     fn row_header(&self, i: RowIndex) -> &RowHeader {
-        &self.row_headers[i.to_usize()]
+        &self.row_headers[i.index()]
     }
 
     fn row_header_mut(&mut self, i: RowIndex) -> &mut RowHeader {
-        &mut self.row_headers[i.to_usize()]
+        &mut self.row_headers[i.index()]
     }
 
     fn column_for_node(&self, i: NodeIndex) -> &ColHeader {
@@ -384,7 +333,7 @@ impl Matrix {
         let col_head_idx: NodeIndex = self.column(col).node;
         let mut r: NodeIndex = self.node(col_head_idx).down;
         while r != col_head_idx {
-            solution.push(self.node(r).row.into());
+            solution.push(self.node(r).row.index());
 
             // 3. Remove this row from all its columns. They can no longer see the row. That includes the column we
             //    started in. This also covers the row.

@@ -1,51 +1,47 @@
 use std::fmt::Display;
 
-use super::{ColOverflowError, NodeOverflowError, RowOverflowError};
-
+/// Error type for when attempting to construct a DLX [`Matrix`][super::Matrix].
 #[derive(Debug, Clone)]
-pub struct MatrixOverflowError {
-    kind: MatrixOverflowKind,
+pub struct BuildError {
+    kind: BuildErrorKind,
 }
 
-impl MatrixOverflowError {
-    pub const fn kind(&self) -> MatrixOverflowKind {
+impl BuildError {
+    pub const fn kind(&self) -> BuildErrorKind {
         self.kind
     }
 }
 
-impl Display for MatrixOverflowError {
+impl Display for BuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self.kind {
-            MatrixOverflowKind::Rows => "number of rows too high: overflow occurred",
-            MatrixOverflowKind::Cols => "number of columns too high: overflow occurred",
-            MatrixOverflowKind::Nodes => "number of nodes too high: overflow occurred",
+            BuildErrorKind::ColLimit => "matrix overflowed maximum number of columns",
+            BuildErrorKind::RowLimit => "matrix overflowed maximum number of rows",
+            BuildErrorKind::NodeLimit => "matrix overflowed maximum number of nodes",
         })
     }
 }
 
-impl std::error::Error for MatrixOverflowError {}
+impl std::error::Error for BuildError {}
 
+/// The kind of error that caused [`Matrix`][super::Matrix] construction to fail.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
-pub enum MatrixOverflowKind {
-    Rows,
-    Cols,
-    Nodes,
+pub enum BuildErrorKind {
+    ColLimit,
+    RowLimit,
+    NodeLimit,
 }
 
-impl From<RowOverflowError> for MatrixOverflowError {
-    fn from(_: RowOverflowError) -> Self {
-        Self { kind: MatrixOverflowKind::Rows }
+impl BuildError {
+    pub(super) const fn col_limit() -> Self {
+        Self { kind: BuildErrorKind::ColLimit }
     }
-}
 
-impl From<ColOverflowError> for MatrixOverflowError {
-    fn from(_: ColOverflowError) -> Self {
-        Self { kind: MatrixOverflowKind::Cols }
+    pub(super) const fn row_limit() -> Self {
+        Self { kind: BuildErrorKind::RowLimit }
     }
-}
 
-impl From<NodeOverflowError> for MatrixOverflowError {
-    fn from(_: NodeOverflowError) -> Self {
-        Self { kind: MatrixOverflowKind::Nodes }
+    pub(super) const fn node_limit() -> Self {
+        Self { kind: BuildErrorKind::NodeLimit }
     }
 }
