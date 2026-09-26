@@ -64,9 +64,16 @@ impl Matrix {
 
 /// Specification for a column in a DLX [`Matrix`].
 ///
-/// This is an unlabelled version of the higher-level [`Constraint`] type. See its documentation for more.
+/// Every column has a "cover count" associated with it. This count determines how many times rows containing it may be
+/// selected as part of a solution. Once a column has been covered by `count` rows, the columns and all remaining rows
+/// which contain it are removed from consideration for the rest of the search.
 ///
-/// [`Constraint`]: crate::cover::build::Constraint
+/// Additionally, each column may be either _required_ or _optional._ This property changes how the column's `count`
+/// affects the overall search:
+///
+/// - A **required** column with count `n` **must** be covered exactly `n` times before its associated problem is
+///   considered solved.
+/// - An **optional** column with count `n` may be covered **at most** `n` times.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Column {
     /// The number of times this column may/must be "covered" before it is removed from consideration.

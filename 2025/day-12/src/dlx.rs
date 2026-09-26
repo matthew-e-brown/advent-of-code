@@ -4,6 +4,8 @@ pub mod build;
 pub mod error;
 #[cfg(test)] mod tests;
 
+use std::fmt::Debug;
+
 /// A matrix that implements a modified version of Donald Knuth's _Algorithm X._
 ///
 /// Rows and columns are identified by their indices.
@@ -75,13 +77,11 @@ impl RowHeader {
     }
 }
 
-use std::fmt::Debug;
-
 /// An index into [`Matrix::nodes`].
 ///
 /// These are used as the main links to create the linked-lattice between the nodes.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) struct NodeIndex(pub u32);
+struct NodeIndex(pub u32);
 
 impl NodeIndex {
     /// The index of the root node. Always zero.
@@ -97,7 +97,7 @@ impl NodeIndex {
 
 /// An index that refers to a specific column in a [`Matrix`][Matrix].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) struct ColIndex(pub u32);
+struct ColIndex(pub u32);
 
 impl ColIndex {
     /// The [`ColIndex`] used by the root node (`h`) to denote that it does not have a column header.
@@ -113,7 +113,7 @@ impl ColIndex {
 
 /// An index that refers to a specific row in a [`Matrix`][Matrix].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) struct RowIndex(pub u32);
+struct RowIndex(pub u32);
 
 impl RowIndex {
     /// The [`RowIndex`] used by the nodes in the header row to denote that they do not have a row header.

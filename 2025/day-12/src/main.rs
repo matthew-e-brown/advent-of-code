@@ -1,7 +1,7 @@
-mod cover;
+mod dlx;
 mod input;
 
-use self::cover::raw::{Matrix, build};
+use self::dlx::{Matrix, build};
 use self::input::Transform;
 
 fn main() {
@@ -80,7 +80,11 @@ fn main() {
                     while x + shape.width() < max_width {
                         // (i, (x, y), transform) now give us all the information we need to label the choice. Now we
                         // just need to figure out which columns it intersects with.
-                        row_labels.insert(PresentPlacement { index: i, position: (x, y), transform });
+                        row_labels.insert(PresentPlacement {
+                            index: i,
+                            position: (x, y),
+                            transform,
+                        });
 
                         let columns = shape.points().into_iter().map(|&(px, py)| {
                             // - There are `shape.len()` points before tile (0, 0).
