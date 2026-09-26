@@ -7,6 +7,8 @@ pub mod error;
 
 use std::fmt::Debug;
 
+pub use self::build::Column;
+
 /// A matrix that implements a modified version of Donald Knuth's _Algorithm X._
 ///
 /// Rows and columns are identified by their indices.

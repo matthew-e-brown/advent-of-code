@@ -1,7 +1,9 @@
 mod dlx;
 mod input;
 
-use self::dlx::{Matrix, build};
+use indexmap::IndexSet;
+
+use self::dlx::{Column, Matrix};
 use self::input::Transform;
 
 fn main() {
@@ -39,37 +41,31 @@ fn main() {
             max_height = max_height.max(region.height());
         }
 
-        // [TODO] Do I even need a whole separate "high-level" API? Or does the improved builder API make it simple
-        // enough to just make the IndexMaps out here... Honestly, I think it might...
-
         // For columns, we need:
         // - One required column for each present shape.
         // - One optional column for each of the tiles in the board.
+        // For now, we'll insert everything with the default column counts
         let num_cols = shapes.len() + (max_width * max_height);
-        let mut col_labels = indexmap::IndexSet::<Criteria>::with_capacity(num_cols);
-        let mut row_labels = indexmap::IndexSet::<PresentPlacement>::new();
+        let mut col_labels = IndexSet::<Criteria>::with_capacity(num_cols);
+        let mut row_labels = IndexSet::<PresentPlacement>::new();
 
-        // [TODO] `with_capacity`?
-        let mut builder = Matrix::builder();
+        let mut builder = Matrix::builder_with_capacity(num_cols);
 
         for i in 0..shapes.len() {
-            // We will adjust the column counts later.
             col_labels.insert(Criteria::Present(i));
-            builder.push_column(build::Column::required());
-            // [TODO] `builder.column().required()` would be better; .column() would push a new one into the list and
-            // return a `&mut` (right now this specific method just returns `()`).
+            builder.push_column(Column::required());
         }
 
         for y in 0..max_height {
             for x in 0..max_width {
                 col_labels.insert(Criteria::Tile(x, y));
-                builder.push_column(build::Column::optional());
+                builder.push_column(Column::optional());
             }
         }
 
         let mut builder = builder.finish_columns();
 
-        // Now, for all possible positions of all possible
+        // Now, for all possible positions of all possible puzzle pieces...
         for (i, shape) in shapes.iter().enumerate() {
             for transform in Transform::VARIANTS {
                 let shape = shape.with_transform(transform);
@@ -86,16 +82,16 @@ fn main() {
                             transform,
                         });
 
-                        let columns = shape.points().into_iter().map(|&(px, py)| {
-                            // - There are `shape.len()` points before tile (0, 0).
-                            // - Then the tiles (x, 0) live at indices (shapes.len() + x);
-                            // - Then, the tiles (x, y) live at (shapes.len() + x + (max_width * y)).
+                        let row_columns = shape.points().iter().map(|&(px, py)| {
+                            // - There are `shape.len()` points before the column for tile (0, 0).
+                            // - Then, the tiles (x, 0) live at indices (shapes.len() + x);
+                            // - Therefore, the tiles (x, y) live at (shapes.len() + x + (max_width * y)).
                             let tx = x + px;
                             let ty = y + py;
                             shapes.len() + tx + (ty * max_width)
                         });
 
-                        builder.push_row(columns);
+                        builder.push_row(row_columns);
 
                         x += 1;
                     }
@@ -104,11 +100,11 @@ fn main() {
             }
         }
 
-        let mut problem = builder.build();
+        let mut matrix = builder.build();
 
         // Now, for each region, do a prepared search where we configure the columns first.
         for (i, region) in possible_regions.iter().enumerate() {
-            let result = problem.prepared_search(|idx| match col_labels[idx] {
+            let result = matrix.prepared_search(|idx| match col_labels[idx] {
                 Criteria::Present(i) => region.counts()[i],
                 Criteria::Tile(x, y) => region.is_in_bounds(x, y).then_some(1).unwrap_or(0),
             });

@@ -13,7 +13,7 @@ pub struct HeaderBuilder {
     prev_required_idx: NodeIndex,
 }
 
-/// The second stage in building a DLX [`Matrix`]. Created by [`HeaderBuilder::finish_header`].
+/// The second stage in building a DLX [`Matrix`]. Created by [`HeaderBuilder::finish_columns`].
 ///
 /// # Adding rows
 ///
@@ -23,10 +23,10 @@ pub struct HeaderBuilder {
 ///
 /// There are several options for adding rows to the matrix:
 ///
-/// * [`try_push_row`] and [`try_push_rows`] are fallible. They return a `Result` in the event of an overflow.
-/// * [`push_row`] and [`push_rows`] do not return a result.
-/// * [`add_row`] and [`add_rows`] are builder-style versions of `push_row` and `push_rows` that take and return `self`
-///   to allow for method chaining.
+/// * [`try_push_row`] and [`try_extend_rows`] are fallible. They return a `Result` in the event of an overflow.
+/// * [`push_row`] and [`extend_rows`] do not return a result.
+/// * [`row`] and [`rows`] are builder-style versions of `push_row` and `extend_rows` that take and return `self` to
+///   allow for method chaining.
 ///
 /// The `rows` (plural) methods accept a list of lists of column indices (a nested iterator of `usize`).
 ///
@@ -42,11 +42,11 @@ pub struct HeaderBuilder {
 /// the number of rows.
 ///
 /// [`try_push_row`]: Self::try_push_row
-/// [`try_push_rows`]: Self::try_push_rows
+/// [`try_extend_rows`]: Self::try_extend_rows
 /// [`push_row`]: Self::push_row
-/// [`push_rows`]: Self::push_rows
-/// [`add_row`]: Self::add_row
-/// [`add_rows`]: Self::add_rows
+/// [`extend_rows`]: Self::extend_rows
+/// [`row`]: Self::row
+/// [`rows`]: Self::rows
 #[derive(Clone)]
 pub struct MatrixBuilder {
     col_headers: Box<[ColHeader]>,
@@ -59,6 +59,11 @@ impl Matrix {
     /// Creates a new [`HeaderBuilder`] to start constructing a [`Matrix`].
     pub fn builder() -> HeaderBuilder {
         HeaderBuilder::new()
+    }
+
+    /// Creates a new [`HeaderBuilder`] for a [`Matrix`], with enough capacity to hold `cap` initial columns.
+    pub fn builder_with_capacity(cap: usize) -> HeaderBuilder {
+        HeaderBuilder::with_capacity(cap)
     }
 }
 
@@ -85,22 +90,27 @@ pub struct Column {
 
 #[allow(dead_code)]
 impl Column {
+    /// Create a new required column specification.
     pub const fn required() -> Self {
         Column { count: 1, optional: false }
     }
 
+    /// Create a new optional column specification.
     pub const fn optional() -> Self {
         Column { count: 1, optional: true }
     }
 
+    /// Create a new column specification with the same `optional` flag as this one, but an updated `count`.
     pub const fn with_count(self, count: usize) -> Self {
         Column { count, ..self }
     }
 
+    /// Create a new column specification with the same count as this one and its `optional` flag set to `false`.
     pub const fn to_required(self) -> Self {
         Column { optional: false, ..self }
     }
 
+    /// Create a new column specification with the same count as this one and its `optional` flag set to `true`.
     pub const fn to_optional(self) -> Self {
         Column { optional: true, ..self }
     }
@@ -165,13 +175,21 @@ impl HeaderBuilder {
         }
     }
 
+    /// Creates a new [`HeaderBuilder`] containing a single root node, with enough capacity to hold `cap` additional
+    /// columns.
+    pub fn with_capacity(cap: usize) -> Self {
+        let mut this = Self::new();
+        this.reserve_columns(cap);
+        this
+    }
+
     /// Returns the number of columns currently in this builder.
     pub const fn num_columns(&self) -> usize {
         self.col_headers.len()
     }
 
     /// Reserves capacity for at least `additional` more columns.
-    pub fn reserve(&mut self, additional: usize) {
+    pub fn reserve_columns(&mut self, additional: usize) {
         self.col_headers.reserve(additional);
         self.nodes.reserve(additional);
     }
@@ -209,9 +227,29 @@ impl HeaderBuilder {
         Ok(())
     }
 
+    /// Attempts to add multiple new columns to the [`Matrix`] header, returning an error if the number of columns
+    /// overflows.
+    ///
+    /// The current implementation indexes columns with [`u32`], and uses [`u32::MAX`] as a sentinel value. This makes
+    /// `u32::MAX - 1` the maximum number of columns allowed. This may change in the future.
+    pub fn try_extend_columns(&mut self, columns: impl IntoIterator<Item = Column>) -> Result<(), MatrixOverflowError> {
+        let columns = columns.into_iter();
+        let est_len = match columns.size_hint() {
+            (_, Some(max)) => max,
+            (min, None) => min,
+        };
+
+        self.reserve_columns(est_len);
+        for column in columns {
+            self.try_push_column(column)?;
+        }
+
+        Ok(())
+    }
+
     /// Adds a new column to the [`Matrix`] header.
     ///
-    /// See also [`push_columns`][Self::push_columns] to add multiple columns at once from an iterator.
+    /// See also [`extend_columns`][Self::extend_columns] to add multiple columns at once from an iterator.
     ///
     /// # Panics
     ///
@@ -227,26 +265,6 @@ impl HeaderBuilder {
         }
     }
 
-    /// Attempts to add multiple new columns to the [`Matrix`] header, returning an error if the number of columns
-    /// overflows.
-    ///
-    /// The current implementation indexes columns with [`u32`], and uses [`u32::MAX`] as a sentinel value. This makes
-    /// `u32::MAX - 1` the maximum number of columns allowed. This may change in the future.
-    pub fn try_push_columns(&mut self, columns: impl IntoIterator<Item = Column>) -> Result<(), MatrixOverflowError> {
-        let columns = columns.into_iter();
-        let est_len = match columns.size_hint() {
-            (_, Some(max)) => max,
-            (min, None) => min,
-        };
-
-        self.reserve(est_len);
-        for column in columns {
-            self.try_push_column(column)?;
-        }
-
-        Ok(())
-    }
-
     /// Adds multiple new columns to the [`Matrix`] header.
     ///
     /// See also [`push_column`][Self::push_column] to add a single new column.
@@ -257,23 +275,27 @@ impl HeaderBuilder {
     /// indexes columns with [`u32`], and uses [`u32::MAX`] as a sentinel value. This makes `u32::MAX - 1` the maximum
     /// number of columns allowed. This may change in the future.
     ///
-    /// See [`try_push_columns`][Self::try_push_columns] for a version without panics.
-    pub fn push_columns(&mut self, columns: impl IntoIterator<Item = Column>) {
-        match self.try_push_columns(columns) {
+    /// See [`try_extend_columns`][Self::try_extend_columns] for a version without panics.
+    pub fn extend_columns(&mut self, columns: impl IntoIterator<Item = Column>) {
+        match self.try_extend_columns(columns) {
             Ok(()) => {},
             Err(err) => handle_overflow(err),
         }
     }
 
-    /// Builder-style version of [`Self::push_column`]. See there for details about panics.
-    pub fn add_column(mut self, column: Column) -> Self {
+    /// Add a new column to the [`Matrix`] header.
+    ///
+    /// This is a builder-style version of [`Self::push_column`]. See there for details about panics.
+    pub fn column(mut self, column: Column) -> Self {
         self.push_column(column);
         self
     }
 
-    /// Builder-style version of [`Self::push_columns`]. See there for details about panics.
-    pub fn add_columns(mut self, columns: impl IntoIterator<Item = Column>) -> Self {
-        self.push_columns(columns);
+    /// Add multiple new columns to the [`Matrix`] header.
+    ///
+    /// This is a builder-style version of [`Self::extend_columns`]. See there for details about panics.
+    pub fn columns(mut self, columns: impl IntoIterator<Item = Column>) -> Self {
+        self.extend_columns(columns);
         self
     }
 
@@ -354,56 +376,20 @@ impl MatrixBuilder {
         // the first one, and vice versa. That means we need to know both what the first index pushed to this row was
         // and what the last one was.
         //
-        // In theory, we can calculate `first_idx` right now, since it's just `nodes.len()`. But, *just in case* we're
-        // right before the overflow limit, we only want to trigger an error in the event this row actually has any
-        // nodes. What are the odds somebody actually tries to push an empty row right before they overflow the node
+        // In theory, we could calculate `first_in_row` right now, since it's just `nodes.len()`. But, *just in case*
+        // we're right before the overflow limit, we only want to trigger an error in the event this row actually has
+        // any nodes. What are the odds somebody actually tries to push an empty row right before they overflow the node
         // count? Practically zero. But it never hurts to be technically correct!
-        let mut first_idx = None;
-        let mut prev_idx = None;
+        let mut last_in_row = None;
+        let mut first_in_row = None;
         for col_idx in row.column_indices() {
-            // Check what the most recent node at the bottom of this column was.
-            let prev_in_col = match self.col_stack.get(col_idx) {
-                // Does the most recent node in this column already belong to this newest row? If so, a previous
-                // iteration of this loop added it; this index is a duplicate.
-                Some(&idx) if self.nodes[idx.to_usize()].row == new_row_idx => continue,
-                Some(&idx) => idx,
-                // Index out of bounds!
-                None => panic!(
-                    "matrix row specified a column index out of bounds (index was {col_idx} for {} columns)",
-                    self.num_columns(),
-                ),
-            };
-
-            let col_head = &mut self.col_headers[col_idx];
-            let new_node_idx = NodeIndex::try_from(self.nodes.len())?;
-
-            // - If we're the first thing in the row, then our left pointer is ourselves; otherwise, the previous node.
-            //   - This line sets `first_idx` for later.
-            // - Our right pointer is the tentative index of the next node after us; if we turn out to be the last thing
-            //   in the row, this pointer will get fixed after the loop.
-            let prev_left = prev_idx.unwrap_or_else(|| *first_idx.get_or_insert(new_node_idx));
-            let next_right = NodeIndex::try_from(self.nodes.len() + 1).ok().or(first_idx).unwrap();
-
-            self.nodes.push(Node {
-                column: ColIndex(col_idx as u32), // Known to be in-bounds
-                row: new_row_idx,
-                up: prev_in_col,
-                down: col_head.node, // Wrap around back up to top of column
-                left: prev_left,
-                right: next_right,
-            });
-
-            col_head.choices += 1;
-
-            self.nodes[prev_in_col.to_usize()].down = new_node_idx;
-            self.col_stack[col_idx] = new_node_idx;
-
-            prev_idx = Some(new_node_idx);
+            last_in_row = Some(self.try_push_row_node(new_row_idx, col_idx, last_in_row)?);
+            first_in_row = first_in_row.or(last_in_row);
         }
 
         // If we inserted at least one node, then the last node of the row needs to now point back around to the first
         // node, and it needs to point left to the last one.
-        if let Some((first, last)) = first_idx.zip(prev_idx) {
+        if let Some((first, last)) = first_in_row.zip(last_in_row) {
             self.nodes[last.to_usize()].right = first;
             self.nodes[first.to_usize()].left = last;
             self.row_headers.push(RowHeader::new(new_row_idx, first));
@@ -412,6 +398,59 @@ impl MatrixBuilder {
         }
 
         Ok(())
+    }
+
+    /// Non-generic implementation details of [`Self::try_push_row`].
+    ///
+    /// Returns the `NodeIndex` of the newest node, or an error if an overflow occurs.
+    fn try_push_row_node(
+        &mut self,
+        row_idx: RowIndex,
+        col_idx: usize,
+        prev_in_row: Option<NodeIndex>,
+    ) -> Result<NodeIndex, MatrixOverflowError> {
+        // Check what the most recent node at the bottom of this column was.
+        let Some(&prev_in_col) = self.col_stack.get(col_idx) else {
+            let n = self.num_columns();
+            panic!("matrix row specified a column index out of bounds (index was {col_idx} for {n} columns)");
+        };
+
+        // Does the most recent node in this column already belong to this newest row? If so, a previous iteration of
+        // the loop added it; this index is a duplicate.
+        if self.nodes[prev_in_col.to_usize()].row == row_idx {
+            // This can only happen if at least one other node has been pushed to the row, so it's safe to unwrap here.
+            return Ok(prev_in_row.unwrap());
+        }
+
+        let col_head = &mut self.col_headers[col_idx]; // Bounds of `col_idx` were checked above on `col_stack`
+        let this_node_idx = NodeIndex::try_from(self.nodes.len())?;
+
+        // Is there at least one other node in this row yet? If so, reach over and update their `right` to point to us.
+        // Then, we point left to them. Otherwise, we simply point left at ourselves (since we're the first, and
+        // currently only, node, and want to wrap around the left edge).
+        let left_node_idx = match prev_in_row {
+            Some(prev_idx) => {
+                self.nodes[prev_idx.to_usize()].right = this_node_idx;
+                prev_idx
+            },
+            None => this_node_idx,
+        };
+
+        self.nodes.push(Node {
+            column: ColIndex(col_idx as u32), // Known to be in-bounds of u32 from our checks above
+            row: row_idx,
+            up: prev_in_col,
+            down: col_head.node, // Wrap around back up to top of column
+            left: left_node_idx,
+            right: this_node_idx, // Point back to ourselves. This'll be fixed by subsequent loop steps.
+        });
+
+        col_head.choices += 1;
+
+        self.nodes[prev_in_col.to_usize()].down = this_node_idx;
+        self.col_stack[col_idx] = this_node_idx;
+
+        Ok(this_node_idx)
     }
 
     /// Adds a new row to the [`Matrix`].
@@ -436,7 +475,7 @@ impl MatrixBuilder {
     ///
     /// This function will panic if any of the specified column indices in any of the rows are out of bounds (greater
     /// than [`Self::num_columns`]).
-    pub fn try_push_rows<R: Row>(&mut self, rows: impl IntoIterator<Item = R>) -> Result<(), MatrixOverflowError> {
+    pub fn try_extend_rows<R: Row>(&mut self, rows: impl IntoIterator<Item = R>) -> Result<(), MatrixOverflowError> {
         let rows = rows.into_iter();
         let est_len = match rows.size_hint() {
             (_, Some(max)) => max,
@@ -458,22 +497,26 @@ impl MatrixBuilder {
     /// This function will panic if any of the specified column indices in any of the rows are out of bounds (greater
     /// than [`Self::num_columns`]), or if the number of rows/nodes grows beyond the maximum allowed value. Refer to
     /// [the type-level documentation][MatrixBuilder] for more information about overflows.
-    pub fn push_rows<R: Row>(&mut self, rows: impl IntoIterator<Item = R>) {
-        match self.try_push_rows(rows) {
+    pub fn extend_rows<R: Row>(&mut self, rows: impl IntoIterator<Item = R>) {
+        match self.try_extend_rows(rows) {
             Ok(()) => {},
             Err(err) => handle_overflow(err),
         }
     }
 
-    /// Builder-style version of [`Self::push_row`]. See there for details about panics.
-    pub fn add_row<R: Row>(mut self, row: R) -> Self {
+    /// Add a new row to the [`Matrix`].
+    ///
+    /// This is a builder-style version of [`Self::push_row`]. See there for details about panics.
+    pub fn row<R: Row>(mut self, row: R) -> Self {
         self.push_row(row);
         self
     }
 
-    /// Builder-style version of [`Self::push_rows`]. See there for details about panics.
-    pub fn add_rows<R: Row>(mut self, rows: impl IntoIterator<Item = R>) -> Self {
-        self.push_rows(rows);
+    /// Add multiple new rows to the [`Matrix`].
+    ///
+    /// This is a builder-style version of [`Self::extend_rows`]. See there for details about panics.
+    pub fn rows<R: Row>(mut self, rows: impl IntoIterator<Item = R>) -> Self {
+        self.extend_rows(rows);
         self
     }
 
