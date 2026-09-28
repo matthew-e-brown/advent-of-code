@@ -17,8 +17,8 @@ impl Matrix {
         let mut covered_columns = Vec::new();
         for i in 0..self.col_headers.len() {
             let header = &mut self.col_headers[i];
-            header.count = f(i);
-            if header.count == 0 {
+            header.cover_count = f(i);
+            if header.cover_count == 0 {
                 let index = header.index;
                 self.cover_column(index);
                 covered_columns.push(index);
@@ -40,7 +40,6 @@ impl Matrix {
         solution
     }
 
-
     pub fn set_column_counts<F>(&mut self, mut f: F)
     where
         F: FnMut(usize) -> usize,
@@ -48,7 +47,7 @@ impl Matrix {
         for i in 0..self.col_headers.len() {
             let col_idx = ColIndex::try_from_usize(i).unwrap(); // col_headers.len() <= ColIndex::MAX
 
-            let old_count = self.col_headers[i].count;
+            let old_count = self.col_headers[i].cover_count;
             let new_count = f(i);
 
             match (old_count == 0, new_count == 0) {
@@ -63,7 +62,7 @@ impl Matrix {
                 _ => {},
             }
 
-            self.col_headers[i].count = new_count;
+            self.col_headers[i].cover_count = new_count;
         }
     }
 }
@@ -114,16 +113,16 @@ impl Matrix {
         let mut idx = self.root().right;
 
         while idx != NodeIndex::ROOT {
-            let col_index = self.node(idx).column;
+            let col_index = self.node(idx).col;
             let col_header = self.col_header(col_index);
 
             // If there are any columns that need to be covered some `n` more times, but which do not actually have `n`
             // more rows to choose from, then this entire branch of the search is invalid, and can be pruned.
-            if col_header.count > col_header.num_rows {
+            if col_header.cover_count > col_header.num_rows {
                 return ColumnResult::SearchFailure;
             }
 
-            let branch_factor = col_header.count * col_header.num_rows;
+            let branch_factor = col_header.cover_count * col_header.num_rows;
             if min.is_none_or(|(_, min_bf)| branch_factor < min_bf) {
                 min = Some((col_index, branch_factor));
             }
@@ -187,8 +186,8 @@ impl Matrix {
 
             let header = self.col_header_for_node_mut(j);
             header.num_rows -= 1;
-            header.count -= 1;
-            if header.count == 0 {
+            header.cover_count -= 1;
+            if header.cover_count == 0 {
                 let col = header.index;
                 self.cover_column(col);
             }
@@ -208,8 +207,8 @@ impl Matrix {
         loop {
             let header = self.col_header_for_node_mut(j);
             header.num_rows += 1;
-            header.count += 1;
-            if header.count == 1 {
+            header.cover_count += 1;
+            if header.cover_count == 1 {
                 let col = header.index;
                 self.uncover_column(col);
             }

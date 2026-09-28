@@ -22,7 +22,7 @@ pub struct Matrix {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Node {
-    column: ColIndex,
+    col: ColIndex,
     row: RowIndex,
     up: NodeIndex,
     down: NodeIndex,
@@ -39,6 +39,7 @@ struct RowHeader {
     /// Here, [`NodeIndex::ROOT`] is used as a sentinel value to denote an empty row (because the root node does not
     /// exist in any row). This avoids needing to introduce a 4-byte padded `Option`, keeping the size of the struct
     /// down, and avoids needing to introduce a second sentinel constant for `NodeIndex`.
+    // One day we'll get custom niches, and this can become `Option<NodeIndex>`...
     first_node: NodeIndex,
     /// Whether or not this row is currently being used in the solution. Used for debugging.
     #[cfg(debug_assertions)]
@@ -52,7 +53,7 @@ struct ColHeader {
     /// The number of rows still remaining in this column.
     num_rows: usize,
     /// The remaining number of times this column must be covered before it is considered done.
-    count: usize,
+    cover_count: usize,
     /// The index of the head node of this column's list of nodes.
     node: NodeIndex,
 }
@@ -176,16 +177,16 @@ impl Matrix {
     }
 
     fn col_header_for_node(&self, i: NodeIndex) -> &ColHeader {
-        self.col_header(self.node(i).column)
+        self.col_header(self.node(i).col)
     }
 
     fn col_header_for_node_mut(&mut self, i: NodeIndex) -> &mut ColHeader {
-        self.col_header_mut(self.node(i).column)
+        self.col_header_mut(self.node(i).col)
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ColumnRef<'a> {
+pub struct ColRef<'a> {
     matrix: &'a Matrix,
     index: ColIndex,
 }
@@ -212,9 +213,9 @@ impl Matrix {
     /// # Panics
     ///
     /// Panics if `idx` is out of bounds.
-    pub fn column(&self, idx: usize) -> ColumnRef<'_> {
+    pub fn col(&self, idx: usize) -> ColRef<'_> {
         assert!(idx < self.num_cols(), "column index out of bounds");
-        ColumnRef {
+        ColRef {
             matrix: self,
             index: ColIndex(idx as u32),
         }
@@ -234,7 +235,7 @@ impl Matrix {
     }
 }
 
-impl<'a> ColumnRef<'a> {
+impl<'a> ColRef<'a> {
     /// Gets the index of this column.
     pub fn index(&self) -> usize {
         self.index.index()
@@ -242,11 +243,11 @@ impl<'a> ColumnRef<'a> {
 
     /// Checks if this column has already been covered or not.
     ///
-    /// True if <code>[self.count()] == 0</code>.
+    /// True if <code>[self.cover_count()] == 0</code>.
     ///
-    /// [self.count()]: Self::count()
+    /// [self.cover_count()]: Self::cover_count()
     pub fn is_covered(&self) -> bool {
-        self.count() == 0
+        self.cover_count() == 0
     }
 
     /// Checks if this column represents an optional constraint.
@@ -271,8 +272,8 @@ impl<'a> ColumnRef<'a> {
     }
 
     /// Gets this column's cover-count.
-    pub fn count(&self) -> usize {
-        self.matrix.col_header(self.index).count
+    pub fn cover_count(&self) -> usize {
+        self.matrix.col_header(self.index).cover_count
     }
 
     /// Gets the number of rows which contain a node in this column.
@@ -281,9 +282,9 @@ impl<'a> ColumnRef<'a> {
     }
 
     /// Returns an iterator over the indices of all rows in this column.
-    pub fn row_indices(&self) -> RowIndices<'_> {
+    pub fn iter_rows(&self) -> IterRows<'_> {
         let head = self.matrix.col_header(self.index).node;
-        RowIndices {
+        IterRows {
             matrix: self.matrix,
             head,
             curr: self.matrix.node(head).down,
@@ -293,22 +294,15 @@ impl<'a> ColumnRef<'a> {
 
 /// An iterator over the indices of the rows contained in a particular column.
 ///
-/// Created by the [`row_indices`][ColumnRef::row_indices] method on a [`ColumnRef`].
+/// Created by the [`iter_rows`][ColRef::iter_rows] method on a [`ColRef`].
 #[derive(Clone)]
-pub struct RowIndices<'a> {
+pub struct IterRows<'a> {
     matrix: &'a Matrix,
     head: NodeIndex,
     curr: NodeIndex,
 }
 
-impl<'a> RowIndices<'a> {
-    /// Gets the index of the column this iterator yields rows for.
-    pub fn col_index(&self) -> usize {
-        self.matrix.node(self.curr).column.index()
-    }
-}
-
-impl<'a> Iterator for RowIndices<'a> {
+impl<'a> Iterator for IterRows<'a> {
     type Item = usize;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -329,7 +323,7 @@ impl<'a> Iterator for RowIndices<'a> {
     }
 }
 
-impl<'a> DoubleEndedIterator for RowIndices<'a> {
+impl<'a> DoubleEndedIterator for IterRows<'a> {
     fn next_back(&mut self) -> Option<Self::Item> {
         if self.curr == self.head {
             None
@@ -349,11 +343,11 @@ impl<'a> RowRef<'a> {
     }
 
     /// Gets an iterator over all the columns this row contains.
-    pub fn col_indices(&self) -> ColIndices<'_> {
+    pub fn iter_cols(&self) -> IterCols<'_> {
         // RowHeader::new_empty() sets `first_node` to `ROOT` if the row is empty.
         let first = self.matrix.row_header(self.index).first_node;
         let last = self.matrix.node(first).left;
-        ColIndices {
+        IterCols {
             matrix: self.matrix,
             curr: first,
             last,
@@ -361,11 +355,11 @@ impl<'a> RowRef<'a> {
     }
 }
 
-/// An iterator over the indices of the columns this row references.
+/// An iterator over the columns referenced by a given row.
 ///
-/// Created by the [`col_indices`][RowRef::col_indices] method on a [`RowRef`].
+/// Created by the [`iter_cols`][RowRef::iter_cols] method on a [`RowRef`].
 #[derive(Clone)]
-pub struct ColIndices<'a> {
+pub struct IterCols<'a> {
     matrix: &'a Matrix,
     /// The index of the current node; the next one to be yielded. If set to [`NodeIndex::ROOT`], the iterator is empty.
     curr: NodeIndex,
@@ -373,7 +367,7 @@ pub struct ColIndices<'a> {
     last: NodeIndex,
 }
 
-impl<'a> Iterator for ColIndices<'a> {
+impl<'a> Iterator for IterCols<'a> {
     type Item = usize;
 
     fn next(&mut self) -> Option<Self::Item> {

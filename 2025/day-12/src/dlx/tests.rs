@@ -21,7 +21,7 @@ macro_rules! node {
     (@c: $col:expr) => (ColIndex($col));
     (@impl: $u:expr, $d:expr, $l:expr, $r:expr, row: $row_idx:expr, col: $col_idx:expr) => {
         Node {
-            column: $col_idx,
+            col: $col_idx,
             row: $row_idx,
             up: NodeIndex($u),
             down: NodeIndex($d),

@@ -128,11 +128,11 @@ impl Default for Column {
 }
 
 impl ColHeader {
-    fn new(col_idx: ColIndex, node_idx: NodeIndex, count: usize) -> Self {
+    fn new(col_idx: ColIndex, node_idx: NodeIndex, cover_count: usize) -> Self {
         ColHeader {
             index: col_idx,
             node: node_idx,
-            count,
+            cover_count,
             num_rows: 0,
         }
     }
@@ -163,7 +163,7 @@ impl HeaderBuilder {
     pub fn new() -> Self {
         Self {
             nodes: vec![Node {
-                column: ColIndex::NONE,
+                col: ColIndex::NONE,
                 row: RowIndex::NONE,
                 up: NodeIndex::ROOT,
                 down: NodeIndex::ROOT,
@@ -207,7 +207,7 @@ impl HeaderBuilder {
         // Create a node for an optional column first (i.e., it points to itself in al directions). Then, if it's
         // non-optional, update its left/right pointers.
         let mut node = Node {
-            column: col_idx,
+            col: col_idx,
             row: row_idx,
             up: node_idx,
             down: node_idx,
@@ -437,7 +437,7 @@ impl MatrixBuilder {
         };
 
         self.nodes.push(Node {
-            column: ColIndex(col_idx as u32), // Known to be in-bounds of u32 from our checks above
+            col: ColIndex(col_idx as u32), // Known to be in-bounds of u32 from our checks above
             row: row_idx,
             up: prev_in_col,
             down: col_head.node, // Wrap around back up to top of column
@@ -533,7 +533,7 @@ impl MatrixBuilder {
         // them up to the things at the bottom of each column.
         for node_idx in col_stack {
             let node = &mut nodes[node_idx.index()];
-            let head_idx = col_headers[node.column.index()].node;
+            let head_idx = col_headers[node.col.index()].node;
             node.down = head_idx;
             nodes[head_idx.index()].up = node_idx;
         }
