@@ -133,16 +133,16 @@ impl ColHeader {
             index: col_idx,
             node: node_idx,
             count,
-            choices: 0,
+            num_rows: 0,
         }
     }
 }
 
 impl RowHeader {
-    fn new(row_idx: RowIndex, node_idx: NodeIndex) -> Self {
+    fn new(row_idx: RowIndex, first_node: NodeIndex) -> Self {
         RowHeader {
             index: row_idx,
-            node: node_idx,
+            first_node,
             #[cfg(debug_assertions)]
             chosen: false,
         }
@@ -151,7 +151,7 @@ impl RowHeader {
     fn new_empty(index: RowIndex) -> Self {
         RowHeader {
             index,
-            node: NodeIndex::ROOT,
+            first_node: NodeIndex::ROOT,
             #[cfg(debug_assertions)]
             chosen: false,
         }
@@ -445,7 +445,7 @@ impl MatrixBuilder {
             right: this_node_idx, // Point back to ourselves. This'll be fixed by subsequent loop steps.
         });
 
-        col_head.choices += 1;
+        col_head.num_rows += 1;
 
         self.nodes[prev_in_col.index()].down = this_node_idx;
         self.col_stack[col_idx] = this_node_idx;
