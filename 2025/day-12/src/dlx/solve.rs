@@ -1,16 +1,51 @@
 use super::*;
 
+// [TODO] What do we need to be able to make this good?
+//
+// - Would like a way to configure column cover-counts outside of a search
+//   - Either with ColRefMut or just with a .set_cover_count(col, count)
+// - Before *any* search, we need to do a preliminary scan over the column headers and cover anything with a count of 0.
+//   - This is because it is possible for the user to create columns with a count of zero, and, if we allow them to
+//     update the column counts externally, they could change them to zero.
+//   - The fact that a freshly made matrix can still have columns set to zero is why it makes sense to do it before any
+//     search, not just after updating counts.
+// - It would also make sense to provide a way to exclude rows from a search, too.
+//   - Since rows don't have a notion of a "count", it doesn't really make sense to have a `set_row_counts` function
+//     like it would a `set_col_counts()`.
+//   - In that case, I feel like having a `Search::exclude_row()` method makes sense?
+//   - The lack of symmetry between removing rows and removing columns kinda bothers me. Maybe it makes sense to lean
+//     into the fact that they represent different things.
+// - Oh yeah, also need some way to track the search as it happens. Since I eventually wanna render it.
+
 impl Matrix {
     pub fn search(&mut self) -> Option<Vec<usize>> {
+        // First, do a preliminary scan and find all columns whose counts are zero. They need to be removed.
+        // All columns start uncovered, and we restore them afterwards.
+
+        let mut removed_cols = Vec::new();
+        for i in 0..self.num_cols() {
+            if self.col(i).cover_count() == 0 {
+                let idx = ColIndex::try_from_usize(i).unwrap(); // i < num_cols() < ColIndex::MAX
+                self.remove_column(idx);
+                removed_cols.push(idx);
+            }
+        }
+
         let mut solution = Vec::new();
-        if self.search_recursive(&mut solution) {
+        let result = if self.search_recursive(&mut solution) {
             Some(solution)
         } else {
             None
+        };
+
+        for idx in removed_cols.into_iter().rev() {
+            self.restore_column(idx);
         }
+
+        result
     }
 
-    pub fn prepared_search<F>(&mut self, mut f: F) -> Option<Vec<usize>>
+    /* pub fn prepared_search<F>(&mut self, mut f: F) -> Option<Vec<usize>>
     where
         F: FnMut(usize) -> usize,
     {
@@ -20,7 +55,7 @@ impl Matrix {
             header.cover_count = f(i);
             if header.cover_count == 0 {
                 let index = header.index;
-                self.cover_column(index);
+                self.remove_column(index);
                 covered_columns.push(index);
             }
         }
@@ -34,7 +69,7 @@ impl Matrix {
 
         // Uncover all the columns we covered, but in the other direction:
         for index in covered_columns.into_iter().rev() {
-            self.uncover_column(index);
+            self.restore_column(index);
         }
 
         solution
@@ -53,21 +88,21 @@ impl Matrix {
             match (old_count == 0, new_count == 0) {
                 // The count wasn't zero, but is now: column should be covered.
                 (false, true) => {
-                    self.cover_column(col_idx);
+                    self.remove_column(col_idx);
                 },
                 // The count was zero, but is no longer: column should be un-covered.
                 (true, false) => {
-                    self.uncover_column(col_idx);
+                    self.restore_column(col_idx);
                 },
                 _ => {},
             }
 
             self.col_headers[i].cover_count = new_count;
         }
-    }
+    } */
 }
 
-enum ColumnResult {
+enum PickResult {
     Next(ColIndex),
     SearchSuccess,
     SearchFailure,
@@ -107,7 +142,7 @@ impl Matrix {
     }
 
     /// Finds the column with the smallest _branching factor_ to cover next.
-    fn select_next_column(&self) -> ColumnResult {
+    fn pick_next_column(&self) -> PickResult {
         // Look for the column with the smallest branching factor.
         let mut min = None;
         let mut idx = self.root().right;
@@ -119,7 +154,7 @@ impl Matrix {
             // If there are any columns that need to be covered some `n` more times, but which do not actually have `n`
             // more rows to choose from, then this entire branch of the search is invalid, and can be pruned.
             if col_header.cover_count > col_header.num_rows {
-                return ColumnResult::SearchFailure;
+                return PickResult::SearchFailure;
             }
 
             let branch_factor = col_header.cover_count * col_header.num_rows;
@@ -132,8 +167,8 @@ impl Matrix {
 
         // If there are no more columns, we have covered all the required criteria. We're done!
         match min {
-            Some((col, _)) => ColumnResult::Next(col),
-            None => ColumnResult::SearchSuccess,
+            Some((col, _)) => PickResult::Next(col),
+            None => PickResult::SearchSuccess,
         }
     }
 
@@ -141,10 +176,10 @@ impl Matrix {
     // solution could be found before running out of valid rows.
     fn search_recursive(&mut self, solution: &mut Vec<usize>) -> bool {
         // 1. Find the next column we wish to attempt to cover.
-        let col: ColIndex = match self.select_next_column() {
-            ColumnResult::Next(col) => col,
-            ColumnResult::SearchSuccess => return true,
-            ColumnResult::SearchFailure => return false,
+        let col: ColIndex = match self.pick_next_column() {
+            PickResult::Next(col) => col,
+            PickResult::SearchSuccess => return true,
+            PickResult::SearchFailure => return false,
         };
 
         // 2. Start picking rows for this column.
@@ -155,14 +190,14 @@ impl Matrix {
 
             // 3. Remove this row from all its columns. They can no longer see the row. That includes the column we
             //    started in. This also covers the row.
-            self.choose_row(r);
+            self.remove_row(r);
 
             // 4. Now that we've removed our chosen row, see if there is a solution:
             let solution_found = self.search_recursive(solution);
 
             // 5. Now re-add this row to the matrix for the next iteration (even if we found a solution, since the
             //    matrix itself should be re-usable over multiple searches).
-            self.unchoose_row(r);
+            self.restore_row(r);
 
             if solution_found {
                 return true;
@@ -176,7 +211,7 @@ impl Matrix {
         false
     }
 
-    fn choose_row(&mut self, r: NodeIndex) {
+    fn remove_row(&mut self, r: NodeIndex) {
         #[cfg(debug_assertions)]
         self.row_header_mut(self.node(r).row).choose_assert();
 
@@ -188,8 +223,7 @@ impl Matrix {
             header.num_rows -= 1;
             header.cover_count -= 1;
             if header.cover_count == 0 {
-                let col = header.index;
-                self.cover_column(col);
+                self.remove_column(self.node(j).col);
             }
 
             j = self.node(j).right;
@@ -199,30 +233,7 @@ impl Matrix {
         }
     }
 
-    fn unchoose_row(&mut self, r: NodeIndex) {
-        #[cfg(debug_assertions)]
-        self.row_header_mut(self.node(r).row).unchoose_assert();
-
-        let mut j = r;
-        loop {
-            let header = self.col_header_for_node_mut(j);
-            header.num_rows += 1;
-            header.cover_count += 1;
-            if header.cover_count == 1 {
-                let col = header.index;
-                self.uncover_column(col);
-            }
-
-            self.restore_up_down(j);
-
-            j = self.node(j).left;
-            if j == r {
-                break;
-            }
-        }
-    }
-
-    fn cover_column(&mut self, col: ColIndex) {
+    fn remove_column(&mut self, col: ColIndex) {
         let head = self.col_header(col).node;
 
         // This column has received its last required "covering." So it gets removed from the header list.
@@ -242,7 +253,29 @@ impl Matrix {
         }
     }
 
-    fn uncover_column(&mut self, col: ColIndex) {
+    fn restore_row(&mut self, r: NodeIndex) {
+        #[cfg(debug_assertions)]
+        self.row_header_mut(self.node(r).row).unchoose_assert();
+
+        let mut j = r;
+        loop {
+            let header = self.col_header_for_node_mut(j);
+            header.num_rows += 1;
+            header.cover_count += 1;
+            if header.cover_count == 1 {
+                self.restore_column(self.node(j).col);
+            }
+
+            self.restore_up_down(j);
+
+            j = self.node(j).left;
+            if j == r {
+                break;
+            }
+        }
+    }
+
+    fn restore_column(&mut self, col: ColIndex) {
         let head = self.col_header(col).node;
 
         let mut r = self.node(head).up;
@@ -259,3 +292,122 @@ impl Matrix {
         self.restore_left_right(head);
     }
 }
+
+/* impl Matrix {
+    fn for_each_mut_inclusive<D: Direction>(&mut self, start: NodeIndex, mut func: impl FnMut(&mut Self, NodeIndex)) {
+        let mut index = start;
+        loop {
+            (func)(self, index);
+            index = D::next(self, index);
+            if index == start {
+                break;
+            }
+        }
+    }
+
+    fn for_each_mut_exclusive<D: Direction>(&mut self, start: NodeIndex, mut func: impl FnMut(&mut Self, NodeIndex)) {
+        let mut index = D::next(self, start);
+        while index != start {
+            (func)(self, index);
+            index = D::next(self, index);
+        }
+    }
+}
+
+trait Direction {
+    fn next(matrix: &Matrix, index: NodeIndex) -> NodeIndex;
+}
+
+struct Up;
+struct Down;
+struct Left;
+struct Right;
+
+impl Direction for Up {
+    fn next(matrix: &Matrix, index: NodeIndex) -> NodeIndex {
+        matrix.node(index).up
+    }
+}
+
+impl Direction for Down {
+    fn next(matrix: &Matrix, index: NodeIndex) -> NodeIndex {
+        matrix.node(index).down
+    }
+}
+
+impl Direction for Left {
+    fn next(matrix: &Matrix, index: NodeIndex) -> NodeIndex {
+        matrix.node(index).left
+    }
+}
+
+impl Direction for Right {
+    fn next(matrix: &Matrix, index: NodeIndex) -> NodeIndex {
+        matrix.node(index).right
+    }
+}
+
+fn search_recursive(this: &mut Matrix, solution: &mut Vec<usize>) -> bool {
+    // 1. Find the next column we wish to attempt to cover.
+    let col: ColIndex = match this.select_next_column() {
+        ColumnResult::Next(col) => col,
+        ColumnResult::SearchSuccess => return true,
+        ColumnResult::SearchFailure => return false,
+    };
+
+    let mut solved = false;
+
+    // 2. Start picking rows for this column.
+    let head = this.col_header(col).node;
+    this.for_each_mut_exclusive::<Down>(head, |this, col_node| {
+        solution.push(this.node(col_node).row.index());
+
+        // 3. We are choosing the row with node `r` in it. This means removing this row's other nodes from all other
+        //    columns' lists.
+        this.for_each_mut_inclusive::<Right>(col_node, |this, row_node| {
+            this.remove_up_down(row_node);
+
+            let header = this.col_header_for_node_mut(row_node);
+            header.num_rows -= 1;
+            header.cover_count -= 1;
+            if header.cover_count == 0 {
+                // This column just got covered for the last time! Yippee!
+
+                // It gets removed from the header list.
+                let head = header.node;
+                this.remove_left_right(head);
+
+                // - This means that all rows which contain this column are no longer eligible for selection.
+                // - So, we need to loop down the column and find all the other rows, then remove all of their cells
+                //   from all of their columns.
+                this.for_each_mut_exclusive::<Down>(row_node, |this, other_col_node| {
+                    this.for_each_mut_exclusive::<Right>(other_col_node, |this, node| {
+                        this.remove_up_down(node);
+                        this.col_header_for_node_mut(node).num_rows -= 1;
+                    });
+                });
+            }
+        });
+
+        // 4. Now search recursively:
+        solved = search_recursive(this, solution);
+
+        // 5. Restore the matrix to how we found it:
+        this.for_each_mut_inclusive::<Left>(col_node, |this, row_node| {
+            // 5.1. Put the row back
+            let header = this.col_header_for_node_mut(row_node);
+            header.num_rows += 1;
+            header.cover_count += 1;
+            if header.cover_count == 1 {
+                this.for_each_mut_exclusive::<Up>(row_node, |this, other_col_node| {
+                    this.for_each_mut_exclusive::<Left>(other_col_node, |this, node| {
+                        this.restore_up_down(node);
+                        this.col_header_for_node_mut(node).num_rows += 1;
+                    });
+                });
+            }
+        });
+    });
+
+    false
+} */

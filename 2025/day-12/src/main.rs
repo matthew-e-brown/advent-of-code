@@ -100,9 +100,16 @@ fn main() {
             }
         }
 
-        let mut matrix = builder.build();
+        let matrix = builder.build();
 
-        // Now, for each region, do a prepared search where we configure the columns first.
+        println!(
+            "Total matrix size:\n{} nodes\n{} col headers\n{} row headers",
+            matrix.num_nodes(),
+            matrix.num_col_headers(),
+            matrix.num_row_headers(),
+        )
+
+        /* // Now, for each region, do a prepared search where we configure the columns first.
         for (i, region) in possible_regions.iter().enumerate() {
             let result = matrix.prepared_search(|idx| match col_labels[idx] {
                 Criteria::Present(i) => region.counts()[i],
@@ -116,7 +123,7 @@ fn main() {
                 },
                 None => println!("Region #{i}: No solution found."),
             }
-        }
+        } */
     }
 }
 

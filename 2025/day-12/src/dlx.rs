@@ -10,6 +10,26 @@ use std::fmt::Debug;
 
 pub use self::build::Column;
 
+/*
+ * When running against `input.txt`, the total size of the matrix is:
+ *
+ * - 2,506 column headers,
+ * - 106,032 row headers,
+ * - 691,715 nodes.
+ *
+ * Using the `get-size2` crate, the total size of the `Matrix` struct was:
+ *
+ * | Row/Col index | Node Index | Stack size | Heap Size    | Total Size            | Increase |
+ * | :------------ | :--------- | ---------: | -----------: | --------------------: | -------: |
+ * | `u32`         | `u32`      |       48 B | 17,933,688 B | 17,933,736 B (~18 MB) |          |
+ * | `u32`         | `usize`    |       48 B | 29,445,304 B | 29,445,352 B (~29 MB) |  1.6419× |
+ * | `usize`       | `usize`    |       48 B | 35,827,280 B | 35,827,328 B (~36 MB) |  1.9978× |
+ *
+ * This isn't so bad. I feel fine sending a copy of this to each thread for processing. At 16 threads, that's
+ * 573,237,248 B (573 MB) of RAM usage **at most** (with `usize` indices); For eight threads, the total usage is only
+ * 286,618,624 B (286 MB). For what we're doing, I don't think that's too bad.
+ */
+
 /// A matrix that implements a modified version of Donald Knuth's _Algorithm X._
 ///
 /// Rows and columns are identified by their indices.
@@ -18,6 +38,12 @@ pub struct Matrix {
     nodes: Box<[Node]>,
     col_headers: Box<[ColHeader]>,
     row_headers: Box<[RowHeader]>,
+}
+
+impl Matrix {
+    pub fn num_nodes(&self) -> usize { self.nodes.len() }
+    pub fn num_col_headers(&self) -> usize { self.col_headers.len() }
+    pub fn num_row_headers(&self) -> usize { self.row_headers.len() }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +214,12 @@ impl Matrix {
 #[derive(Debug, Clone, Copy)]
 pub struct ColRef<'a> {
     matrix: &'a Matrix,
+    index: ColIndex,
+}
+
+#[derive(Debug)]
+pub struct ColRefMut<'a> {
+    matrix: &'a mut Matrix,
     index: ColIndex,
 }
 
