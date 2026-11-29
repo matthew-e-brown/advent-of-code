@@ -1,3 +1,22 @@
+/*
+ * When running against `input.txt`, the total size of the matrix is:
+ *
+ * - 2,506 column headers,
+ * - 106,032 row headers,
+ * - 691,715 nodes.
+ *
+ * Using the `get-size2` crate, the total size of the original `Matrix` struct was:
+ *
+ * | Row/Col index | Node Index | Stack size | Heap Size    | Total Size            | Increase |
+ * | :------------ | :--------- | ---------: | -----------: | --------------------: | -------: |
+ * | `u32`         | `u32`      |       48 B | 17,933,688 B | 17,933,736 B (~18 MB) |          |
+ * | `u32`         | `usize`    |       48 B | 29,445,304 B | 29,445,352 B (~29 MB) |  1.6419× |
+ * | `usize`       | `usize`    |       48 B | 35,827,280 B | 35,827,328 B (~36 MB) |  1.9978× |
+ *
+ * This isn't so bad. I feel fine sending a copy of this to each thread for processing. At 16 threads, that's
+ * 573,237,248 B (573 MB) of RAM usage **at most** (with `usize` indices); For eight threads, the total usage is only
+ * 286,618,624 B (286 MB). For what we're doing, I don't think that's too bad.
+ */
 #[rustfmt::skip]
 mod inner {
     #[cfg(feature = "node-idx-usize")]       pub type NodeInner = usize;

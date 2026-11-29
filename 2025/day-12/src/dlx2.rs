@@ -14,7 +14,7 @@ pub struct Matrix {
     row_headers: Vec<RowHeader>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq, PartialEq)]
 struct Node {
     row: RowIndex,
     col: ColIndex,
@@ -24,7 +24,7 @@ struct Node {
     right: NodeIndex,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq, PartialEq)]
 struct ColHeader {
     /// This header's own index in [`Matrix::col_headers`].
     index: ColIndex,
@@ -38,10 +38,12 @@ struct ColHeader {
     node: NodeIndex,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq, PartialEq)]
 struct RowHeader {
     /// This header's own index in [`Matrix::row_headers`].
     index: RowIndex,
+    /// The number of nodes in this row.
+    num_nodes: usize,
     /// The index of the first node in this row.
     ///
     /// Here, [`NodeIndex::ROOT`] is used as a sentinel value to denote an empty row (because the root node does not
@@ -53,6 +55,8 @@ struct RowHeader {
 }
 
 /// Defines newly added columns pushed onto DLX [`Matrix`].
+///
+/// See [`Matrix::push_column`] and [`Matrix::extend_columns`].
 #[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Hash)]
 pub enum NewColumn {
     /// This column *must* be covered exactly `n` times before the puzzle is considered solved.
@@ -65,6 +69,18 @@ impl Default for NewColumn {
     /// Denotes a new column which is **required** and has a cover-count of **one*.
     fn default() -> Self {
         Self::Required(1)
+    }
+}
+
+impl RowHeader {
+    fn is_empty(&self) -> bool {
+        self.num_nodes == 0
+    }
+}
+
+impl ColHeader {
+    fn is_empty(&self) -> bool {
+        self.num_nodes == 0
     }
 }
 
@@ -88,8 +104,8 @@ impl Matrix {
 
     /// Creates a new matrix with the given number of columns pre-pushed into the internal `nodes` array.
     ///
-    /// Nodes are pre-added with
-    pub fn new_with_column_capacity(num_cols: usize) -> Matrix {
+    /// Column headers are pre-added as [`NewColumn::default`]. Use [`Matrix::extend_columns`] to specify column counts.
+    pub fn new_n_columns(num_cols: usize) -> Matrix {
         let mut out = Self::new();
         for _ in 0..num_cols {
             out.push_column(NewColumn::default());
@@ -128,6 +144,57 @@ impl Matrix {
 
     fn root_mut(&mut self) -> &mut Node {
         &mut self.nodes[0]
+    }
+
+    fn node(&self, i: NodeIndex) -> &Node {
+        &self.nodes[i.to_usize()]
+    }
+
+    fn node_mut(&mut self, i: NodeIndex) -> &mut Node {
+        &mut self.nodes[i.to_usize()]
+    }
+
+    fn col_header(&self, i: ColIndex) -> &ColHeader {
+        &self.col_headers[i.to_usize()]
+    }
+
+    fn col_header_node(&self, i: ColIndex) -> &Node {
+        &self.nodes[self.col_headers[i.to_usize()].node.to_usize()]
+    }
+
+    fn col_header_mut(&mut self, i: ColIndex) -> &mut ColHeader {
+        &mut self.col_headers[i.to_usize()]
+    }
+
+    fn col_header_node_mut(&mut self, i: ColIndex) -> &mut Node {
+        &mut self.nodes[self.col_headers[i.to_usize()].node.to_usize()]
+    }
+
+    fn row_header(&self, i: RowIndex) -> &RowHeader {
+        &self.row_headers[i.to_usize()]
+    }
+
+    fn row_header_mut(&mut self, i: RowIndex) -> &mut RowHeader {
+        &mut self.row_headers[i.to_usize()]
+    }
+
+    /// Fills the list of column headers (with [`NewColumn::default`]) until the given index is within range.
+    fn pad_col_headers_to(&mut self, index: ColIndex) {
+        let index = index.to_usize();
+        if index >= self.col_headers.len() {
+            // e.g., we have 5, asked for index 10: [0 1 2 3 4, 5 6 7 8 9 10]; need 6.
+            let needed = index - self.col_headers.len() + 1;
+            self.extend_columns(std::iter::repeat_n(NewColumn::default(), needed));
+        }
+    }
+
+    /// Fills the list of row headers (with empty rows) until the given index is within range.
+    fn pad_row_headers_to(&mut self, index: RowIndex) {
+        let index = index.to_usize();
+        if index >= self.row_headers.len() {
+            let needed = index - self.row_headers.len() + 1;
+            self.extend_rows(std::iter::repeat_n::<[usize; 0]>([], needed));
+        }
     }
 
     /// Pushes a new column header into this matrix and returns its index.
@@ -174,8 +241,8 @@ impl Matrix {
                 .rev()
                 .find(|&i| self.col_headers[i].is_required)
                 .map_or(NodeIndex::ROOT, |col| self.col_headers[col].node);
-            self.nodes[prev_req_idx.to_usize()].right = new_node_idx;
-            self.nodes[NodeIndex::ROOT.to_usize()].left = new_node_idx;
+            self.node_mut(prev_req_idx).right = new_node_idx;
+            self.node_mut(NodeIndex::ROOT).left = new_node_idx;
         }
 
         new_col_idx.to_usize()
@@ -183,95 +250,64 @@ impl Matrix {
 
     pub fn push_row<R: NewRow>(&mut self, new_row: R) -> usize {
         let indices = new_row.column_indices();
-        let new_row_idx = RowIndex::from_usize(self.row_headers.len());
-        let est_row_size = est_size_hint(&indices);
+        let row_idx = RowIndex::from_usize(self.row_headers.len());
 
-        self.nodes.reserve(est_row_size);
-
-        // Once we get to the end of the row, we will need to point the `right` pointer of the last node back around to
-        // the first one, and vice versa. That means we need to know both what the first index pushed to this row was
-        // and what the last one was.
-        //
-        // In theory, we could calculate `first_in_row` right now, since it's just `nodes.len()`. But, *just in case*
-        // we're right before the overflow limit, we only want to trigger an error in the event this row actually has
-        // any nodes. What are the odds somebody actually tries to push an empty row right before they overflow the node
-        // count? Practically zero. But it never hurts to be technically correct!
-        let mut last_in_row = None;
-        let mut first_in_row = None;
-        for col_idx in indices {
-            last_in_row = Some(self.push_row_node(new_row_idx, col_idx, last_in_row));
-            if first_in_row.is_none() {
-                first_in_row = last_in_row;
-            }
-        }
-
-        // By default, the "first node in the row" is set to the `ROOT` node, which we use a special sentinel to denote
-        // that the row is empty.
-        let new_header = self.row_headers.push_mut(RowHeader {
-            index: new_row_idx,
+        self.row_headers.push(RowHeader {
+            index: row_idx,
             node1: NodeIndex::ROOT,
+            num_nodes: 0,
             is_chosen: false,
         });
 
-        // If we inserted at least one node, then the last node of the row needs to now point back around to the first
-        // node, and it needs to point left to the last one.
-        if let Some((first, last)) = first_in_row.zip(last_in_row) {
-            new_header.node1 = first;
-            self.nodes[last.to_usize()].right = first;
-            self.nodes[first.to_usize()].left = last;
-        }
+        self.nodes.reserve(est_size_hint(&indices));
 
-        new_row_idx.to_usize()
-    }
-
-    fn push_row_node(&mut self, row_idx: RowIndex, col_idx: usize, prev_in_row: Option<NodeIndex>) -> NodeIndex {
-        let prev_in_col = {
+        for col_idx in indices.map(ColIndex::from_usize) {
             // If the column we're trying to push into doesn't exist, extend our list of columns until it does. This
             // means the user doesn't need to push all their column headers upfront, they can just push rows until
             // they're done.
-            if col_idx >= self.col_headers.len() {
-                // e.g., we have 5, asked for index 10: [0 1 2 3 4, 5 6 7 8 9 10]; need 6.
-                let needed = col_idx - self.col_headers.len() + 1;
-                self.extend_columns(std::iter::repeat_n(NewColumn::default(), needed));
+            self.pad_col_headers_to(col_idx);
+
+            let col_head_node = self.col_header(col_idx).node;
+            let prev_in_col = self.node(col_head_node).up;
+
+            // Does the most recent node in this column already belong to this newest row? If so, a previous iteration
+            // of the loop added it; this index is a duplicate.
+            if self.node(prev_in_col).row == row_idx {
+                continue;
             }
 
-            let header = &self.col_headers[col_idx];
-            self.nodes[header.node.to_usize()].up
-        };
+            let new_node_idx = NodeIndex::from_usize(self.nodes.len());
 
-        // Does the most recent node in this column already belong to this newest row? If so, a previous iteration of
-        // the loop added it; this index is a duplicate.
-        if self.nodes[prev_in_col.to_usize()].row == row_idx {
-            return prev_in_col;
+            // The first node in the row's `left` pointer should wrap around to the current last node. It should be
+            // updated to point to us now. Otherwise, `node1` is the leftmost node in the row, and so it'll be our new
+            // right node; the node to _its_ left (wrapping around the edge) is our new left.
+            let row_header = self.row_header_mut(row_idx);
+            let (first_in_row, last_in_row) = match row_header.node1 {
+                NodeIndex::ROOT => {
+                    row_header.node1 = new_node_idx;
+                    (new_node_idx, new_node_idx)
+                },
+                first_in_row => (first_in_row, self.node(first_in_row).left),
+            };
+
+            self.nodes.push(Node {
+                row: row_idx,
+                col: col_idx,
+                up: prev_in_col,
+                down: col_head_node,
+                left: last_in_row,
+                right: first_in_row,
+            });
+
+            self.node_mut(col_head_node).up = new_node_idx;
+            self.node_mut(prev_in_col).down = new_node_idx;
+            self.node_mut(first_in_row).left = new_node_idx;
+            self.node_mut(last_in_row).right = new_node_idx;
+
+            self.row_header_mut(row_idx).num_nodes += 1;
         }
 
-        let col_head = &mut self.col_headers[col_idx];
-        let this_node_idx = NodeIndex::from_usize(self.nodes.len());
-
-        // Need to know which node is to the left of us to be able to point left at them. While we're at it, have them
-        // update their `right` pointer to point at us. If there is no other node in the row, we're the first one, so
-        // our left pointer is just ourselves.
-        let left_node_idx = if let Some(prev) = prev_in_row {
-            self.nodes[prev.to_usize()].right = this_node_idx;
-            prev
-        } else {
-            this_node_idx
-        };
-
-        self.nodes.push(Node {
-            col: ColIndex::from_usize(col_idx),
-            row: row_idx,
-            up: prev_in_col,
-            down: col_head.node, // Wrap around back up to the top of the column
-            left: left_node_idx,
-            right: this_node_idx, // Point back to ourselves; this'll be fixed in the next loop iteration.
-        });
-
-        col_head.num_nodes += 1;
-
-        self.nodes[prev_in_col.to_usize()].down = this_node_idx;
-
-        this_node_idx
+        row_idx.to_usize()
     }
 
     pub fn extend_columns(&mut self, new_columns: impl IntoIterator<Item = NewColumn>) -> Range<usize> {
@@ -321,6 +357,142 @@ impl Matrix {
         let end = self.row_headers.len();
         Range { start, end }
     }
+
+    /// Finds the index of the first node in `col` for which `pred` returns true.
+    ///
+    /// Returns `None` if the column is empty or if `pred` does not return true.
+    fn find_col_node<F>(&self, col: ColIndex, mut pred: F) -> Option<NodeIndex>
+    where
+        F: FnMut(NodeIndex) -> bool,
+    {
+        if self.col_header(col).is_empty() {
+            return None;
+        }
+
+        // Start in the first row beneath the headers.
+        let head_idx = self.col_header(col).node;
+        let mut curr = self.node(head_idx).down;
+
+        loop {
+            // NB: checking against head_idx first here is important, since `node.row > goal` would be true on the head
+            // node, whose indices are `u32/usize::MAX`.
+            if curr == head_idx {
+                return None;
+            } else if pred(curr) {
+                return Some(curr);
+            } else {
+                curr = self.node(curr).down;
+            }
+        }
+    }
+
+    /// Finds the index of the first node in `row` for which `pred` returns true.
+    ///
+    /// Returns `None` if the row is empty or if `pred` does not return true.
+    fn find_row_node<F>(&self, row: RowIndex, mut pred: F) -> Option<NodeIndex>
+    where
+        F: FnMut(NodeIndex) -> bool,
+    {
+        if self.row_header(row).is_empty() {
+            return None;
+        }
+
+        let start = self.row_header(row).node1;
+        let mut curr = start;
+        loop {
+            if pred(curr) {
+                return Some(curr);
+            } else {
+                let next = self.node(curr).right;
+                if next == start {
+                    return None;
+                } else {
+                    curr = next;
+                }
+            }
+        }
+    }
+
+    /// Checks if this matrix contains a node at the given `row`/`col` intersection.
+    ///
+    /// This method is O(n) in the number of rows/columns in the matrix (whichever is smaller), as it must scan one of
+    /// the linked-lists in the lattice to find the given node.
+    pub fn has_node(&self, row: usize, col: usize) -> bool {
+        if row >= self.num_rows() || col >= self.num_cols() {
+            return false;
+        }
+
+        let row = RowIndex::from_usize(row);
+        let col = ColIndex::from_usize(col);
+
+        // If the matrix is taller than it is narrow, scan left-to-right in the goal row. Otherwise, scan down the goal
+        // column.
+        if self.num_rows() >= self.num_cols() {
+            self.find_row_node(row, |i| self.node(i).col == col).is_some()
+        } else {
+            self.find_col_node(col, |i| self.node(i).row == row).is_some()
+        }
+    }
+
+    /// Adds a new node at the given `(row, col)` intersection.
+    ///
+    /// Returns `false` if the node already existed,
+    ///
+    /// This method is O(n) in the number of rows and columns, as it must scan the linked-lattice of nodes to find the
+    /// right position.
+    pub fn insert_node(&mut self, row: usize, col: usize) -> bool {
+        let row = RowIndex::from_usize(row);
+        let col = ColIndex::from_usize(col);
+        self.pad_col_headers_to(col);
+        self.pad_row_headers_to(row);
+
+        let new_node_idx = NodeIndex::from_usize(self.nodes.len());
+
+        // Scan down column until we find the first node with `row_idx` > goal; also scan across the row until we find
+        // the first node with `col_idx` > goal. We can do that easily since we have actual row headers in our impl.
+        let goal_below = self.find_col_node(col, |i| self.node(i).row > row);
+        let goal_right = self.find_row_node(row, |i| self.node(i).col > col);
+
+        let (up, down) = match goal_below {
+            Some(below) => (self.node(below).up, below),
+            None => (self.col_header(col).node, self.col_header(col).node),
+        };
+
+        let (left, right) = match goal_right {
+            Some(right) => (self.node(right).left, right),
+            None => (new_node_idx, new_node_idx),
+        };
+
+        // Quick check: we just scanned down until we hit a node beyond our goal, then derived `up` by stepping back by
+        // one; so, if `up.row == row` then that means there's already a node in the desired place. The same goes for
+        // checking `left.col == col`. In theory, both checks should always match.
+        let up_check = self.node(up).row == row;
+        let left_check = self.node(left).col == col;
+        debug_assert_eq!(up_check, left_check);
+        if up_check || left_check {
+            // Node was already present.
+            return false;
+        }
+
+        // Otherwise, we can push :)
+        self.nodes.push(Node { row, col, up, down, left, right });
+        self.col_header_mut(col).num_nodes += 1;
+        self.row_header_mut(row).num_nodes += 1;
+
+        // Then adjust all the other pointers to point to this new node.
+        self.node_mut(up).down = new_node_idx;
+        self.node_mut(down).up = new_node_idx;
+        self.node_mut(left).right = new_node_idx;
+        self.node_mut(right).left = new_node_idx;
+
+        // If there was nothing else in the row yet, the row header needs to now point at this node.
+        if goal_right.is_none() {
+            self.row_header_mut(row).node1 = new_node_idx;
+        }
+
+        // Node was added.
+        true
+    }
 }
 
 #[inline]
@@ -347,5 +519,217 @@ where
 {
     fn column_indices(self) -> impl Iterator<Item = usize> {
         self.into_iter().map(|x| *x.borrow())
+    }
+}
+
+/// A reference to a specific column in a DLX [`Matrix`].
+#[derive(Clone, Copy)]
+pub struct Column<'a> {
+    matrix: &'a Matrix,
+    index: ColIndex,
+}
+
+/// A mutable reference to a specific column in a DLX [`Matrix`].
+pub struct ColumnMut<'a> {
+    matrix: &'a mut Matrix,
+    index: ColIndex,
+}
+
+/// A reference to a specific row in a DLX [`Matrix`].
+#[derive(Clone, Copy)]
+pub struct Row<'a> {
+    matrix: &'a Matrix,
+    index: RowIndex,
+}
+
+/// A mutable reference to a specific row in a DLX [`Matrix`].
+pub struct RowMut<'a> {
+    matrix: &'a mut Matrix,
+    index: RowIndex,
+}
+
+impl Matrix {
+    pub fn column(&self, index: usize) -> Column<'_> {
+        if index < self.num_cols() {
+            Column {
+                matrix: self,
+                index: ColIndex::from_usize(index),
+            }
+        } else {
+            panic!("column index out of range");
+        }
+    }
+
+    pub fn column_mut(&mut self, index: usize) -> ColumnMut<'_> {
+        if index < self.num_cols() {
+            ColumnMut {
+                matrix: self,
+                index: ColIndex::from_usize(index),
+            }
+        } else {
+            panic!("column index out of range");
+        }
+    }
+
+    pub fn row(&self, index: usize) -> Row<'_> {
+        if index < self.num_rows() {
+            Row {
+                matrix: self,
+                index: RowIndex::from_usize(index),
+            }
+        } else {
+            panic!("row index out of range");
+        }
+    }
+
+    pub fn row_mut(&mut self, index: usize) -> RowMut<'_> {
+        if index < self.num_rows() {
+            RowMut {
+                matrix: self,
+                index: RowIndex::from_usize(index),
+            }
+        } else {
+            panic!("row index out of range");
+        }
+    }
+}
+
+impl<'a> From<ColumnMut<'a>> for Column<'a> {
+    fn from(ColumnMut { matrix, index }: ColumnMut<'a>) -> Self {
+        Column { matrix, index }
+    }
+}
+
+impl<'a> From<RowMut<'a>> for Row<'a> {
+    fn from(RowMut { matrix, index }: RowMut<'a>) -> Self {
+        Row { matrix, index }
+    }
+}
+
+impl<'a> Column<'a> {
+    fn header(&self) -> &ColHeader {
+        self.matrix.col_header(self.index)
+    }
+
+    pub fn index(&self) -> usize {
+        self.index.to_usize()
+    }
+
+    pub fn num_nodes(&self) -> usize {
+        self.header().num_nodes
+    }
+
+    pub fn cover_count(&self) -> usize {
+        self.header().cover_count
+    }
+
+    pub fn is_required(&self) -> bool {
+        self.header().is_required
+    }
+
+    pub fn includes_row(&self, row: usize) -> bool {
+        self.matrix
+            .find_col_node(self.index, |i| self.matrix.node(i).row.to_usize() == row)
+            .is_some()
+    }
+}
+
+impl<'a> ColumnMut<'a> {
+    fn header(&self) -> &ColHeader {
+        self.matrix.col_header(self.index)
+    }
+
+    fn header_mut(&mut self) -> &mut ColHeader {
+        self.matrix.col_header_mut(self.index)
+    }
+
+    pub fn to_ref(self) -> Column<'a> {
+        self.into()
+    }
+
+    pub fn index(&self) -> usize {
+        self.index.to_usize()
+    }
+
+    pub fn num_nodes(&self) -> usize {
+        self.header().num_nodes
+    }
+
+    pub fn cover_count(&self) -> usize {
+        self.header().cover_count
+    }
+
+    pub fn is_required(&self) -> bool {
+        self.header().is_required
+    }
+
+    pub fn includes_row(&self, row: usize) -> bool {
+        self.matrix
+            .find_col_node(self.index, |i| self.matrix.node(i).row.to_usize() == row)
+            .is_some()
+    }
+
+    pub fn set_cover_count(&mut self, count: usize) {
+        self.header_mut().cover_count = count;
+    }
+
+    pub fn set_required(&mut self, required: bool) {
+        self.header_mut().is_required = required;
+    }
+
+    pub fn insert_node(&mut self, row_index: usize) -> bool {
+        self.matrix.insert_node(row_index, self.index.to_usize())
+    }
+}
+
+impl<'a> Row<'a> {
+    fn header(&self) -> &RowHeader {
+        self.matrix.row_header(self.index)
+    }
+
+    pub fn index(&self) -> usize {
+        self.index.to_usize()
+    }
+
+    pub fn num_nodes(&self) -> usize {
+        self.header().num_nodes
+    }
+
+    pub fn is_chosen(&self) -> bool {
+        self.header().is_chosen
+    }
+
+    pub fn includes_column(&self, col: usize) -> bool {
+        self.matrix
+            .find_row_node(self.index, |i| self.matrix.node(i).col.to_usize() == col)
+            .is_some()
+    }
+}
+
+impl<'a> RowMut<'a> {
+    fn header(&self) -> &RowHeader {
+        self.matrix.row_header(self.index)
+    }
+
+    pub fn index(&self) -> usize {
+        self.index.to_usize()
+    }
+
+    pub fn num_nodes(&self) -> usize {
+        self.header().num_nodes
+    }
+
+    pub fn is_chosen(&self) -> bool {
+        self.header().is_chosen
+    }
+
+    pub fn includes_column(&self, col: usize) -> bool {
+        self.matrix
+            .find_row_node(self.index, |i| self.matrix.node(i).col.to_usize() == col)
+            .is_some()
+    }
+
+    pub fn insert_node(&mut self, col_index: usize) -> bool {
+        self.matrix.insert_node(self.index.to_usize(), col_index)
     }
 }
