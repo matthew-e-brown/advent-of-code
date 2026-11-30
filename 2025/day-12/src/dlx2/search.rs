@@ -12,7 +12,7 @@ pub struct Search<'m, C = IncludeAll, R = IncludeAll, F = NoOp> {
     matrix: &'m mut Matrix,
     col_filter: C,
     row_filter: R,
-    on_search_step: F,
+    search_callback: F,
 }
 
 /// Objects which can filter the rows and columns of a matrix before a search.
@@ -23,19 +23,19 @@ pub trait MatrixFilter {
     fn include(&mut self, row: usize) -> bool;
 }
 
-/// Objects which can serve as an "event handler" for searches of a DLX [`Matrix`].
+/// Callback for events during searches of a DLX [`Matrix`].
 ///
 /// This trait is implemented for [`NoOp`] (the marker type for the default implementation) and for all
 /// <code>[FnMut]\([SearchStep])</code> closures.
-pub trait OnSearchStep {
-    fn on_search_step(&mut self, step: SearchStep);
+pub trait SearchCallback {
+    fn call(&mut self, step: SearchStep);
 }
 
 
 /// Empty type that serves as the default row and column [`MatrixFilter`] for a DLX [`Search`].
 pub struct IncludeAll;
 
-/// Empty type that serves as the default [`OnSearchStep`] callback for a DLX [`Search`].
+/// Empty type that serves as the default [`SearchCallback`] callback for a DLX [`Search`].
 pub struct NoOp;
 
 
@@ -45,8 +45,8 @@ impl MatrixFilter for IncludeAll {
     }
 }
 
-impl OnSearchStep for NoOp {
-    fn on_search_step(&mut self, _step: SearchStep) {
+impl SearchCallback for NoOp {
+    fn call(&mut self, _step: SearchStep) {
         /* Do nothing. */
     }
 }
@@ -57,8 +57,8 @@ impl<F: FnMut(usize) -> bool> MatrixFilter for F {
     }
 }
 
-impl<F: FnMut(SearchStep)> OnSearchStep for F {
-    fn on_search_step(&mut self, step: SearchStep) {
+impl<F: FnMut(SearchStep)> SearchCallback for F {
+    fn call(&mut self, step: SearchStep) {
         (self)(step)
     }
 }
@@ -69,7 +69,7 @@ impl<'m> Search<'m> {
             matrix,
             col_filter: IncludeAll,
             row_filter: IncludeAll,
-            on_search_step: NoOp,
+            search_callback: NoOp,
         }
     }
 }
@@ -80,7 +80,7 @@ impl<'m, C, R, F> Search<'m, C, R, F> {
             matrix: self.matrix,
             col_filter,
             row_filter: self.row_filter,
-            on_search_step: self.on_search_step,
+            search_callback: self.search_callback,
         }
     }
 
@@ -89,16 +89,16 @@ impl<'m, C, R, F> Search<'m, C, R, F> {
             matrix: self.matrix,
             col_filter: self.col_filter,
             row_filter,
-            on_search_step: self.on_search_step,
+            search_callback: self.search_callback,
         }
     }
 
-    pub fn on_search_step<NewF: OnSearchStep>(self, f: NewF) -> Search<'m, C, R, NewF> {
+    pub fn search_callback<NewF: SearchCallback>(self, cb: NewF) -> Search<'m, C, R, NewF> {
         Search {
             matrix: self.matrix,
             col_filter: self.col_filter,
             row_filter: self.row_filter,
-            on_search_step: f,
+            search_callback: cb,
         }
     }
 }
@@ -107,7 +107,7 @@ impl<'m, C, R, F> Search<'m, C, R, F>
 where
     C: MatrixFilter,
     R: MatrixFilter,
-    F: OnSearchStep,
+    F: SearchCallback,
 {
     /// Execute the search.
     pub fn execute(self) -> Option<Vec<usize>> {
@@ -115,7 +115,7 @@ where
             matrix,
             mut col_filter,
             mut row_filter,
-            mut on_search_step,
+            mut search_callback,
         } = self;
 
         // First, run through all the columns and rows in the matrix and keep track of which ones we're removing; we
@@ -138,7 +138,7 @@ where
         }
 
         let mut temp = Vec::<usize>::new();
-        let solution = match matrix.do_search_recursive(&mut temp, &mut on_search_step) {
+        let solution = match matrix.do_search_recursive(&mut temp, &mut search_callback) {
             true => Some(temp),
             false => None,
         };
@@ -191,7 +191,11 @@ impl Matrix {
         self.node_mut(up).down = index;
     }
 
-    fn do_search_recursive<F: OnSearchStep>(&mut self, curr_solution: &mut Vec<usize>, cb: &mut F) -> bool {
+    fn do_search_recursive<F: SearchCallback>(
+        &mut self,
+        current_solution: &mut Vec<usize>,
+        search_callback: &mut F,
+    ) -> bool {
         // 1. Find the next column we wish to attempt to cover.
         let col: ColIndex = match self.pick_next_column() {
             PickResult::Next(col) => col,
@@ -199,22 +203,22 @@ impl Matrix {
             PickResult::SearchFailure => return false,
         };
 
-        cb.on_search_step(SearchStep::ColumnPicked(col.to_usize()));
+        search_callback.call(SearchStep::ColumnPicked(col.to_usize()));
 
         // 2. Start picking rows for this column.
         let col_head_idx: NodeIndex = self.col_header(col).node;
         let mut r = self.node(col_head_idx).down;
         while r != col_head_idx {
             let row_idx = self.node(r).row.to_usize();
-            curr_solution.push(row_idx);
-            cb.on_search_step(SearchStep::RowSelected(row_idx));
+            current_solution.push(row_idx);
+            search_callback.call(SearchStep::RowSelected(row_idx));
 
             // 3. Remove this row from all its columns. They can no longer see the row. This includes the column we
             //    started in.
             self.remove_row(r);
 
             // 4. Now that we've removed our chosen row, see if there's a solution:
-            let solution_found = self.do_search_recursive(curr_solution, cb);
+            let solution_found = self.do_search_recursive(current_solution, search_callback);
 
             // 5. Now re-add this row to the matrix for the next iteration (even if we found a solution, since the
             //    matrix itself should be re-usable over multiple searches).
@@ -225,12 +229,12 @@ impl Matrix {
             }
 
             // Try the next row:
-            cb.on_search_step(SearchStep::RowDeselected(row_idx));
-            curr_solution.pop();
+            search_callback.call(SearchStep::RowDeselected(row_idx));
+            current_solution.pop();
             r = self.node(r).down;
         }
 
-        cb.on_search_step(SearchStep::ColumnFailed(col.to_usize()));
+        search_callback.call(SearchStep::ColumnFailed(col.to_usize()));
         false
     }
 
