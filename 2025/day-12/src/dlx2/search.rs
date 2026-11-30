@@ -1,3 +1,10 @@
+//! [TODO] Bring over the public-facing part of the builder API (since it's nice for tests, and can now be implemented
+//! as a simple thin API-layer over the regular push/extend methods) then fully replace the old dlx module. We're now
+//! back to where we left off but with a fresh set of eyes.
+//!
+//! [TODO] Then, I think our next bet is to use that new SearchCallback and bring in a TUI visualizer with CrossTerm or
+//! something. I need to be able to see what's going on.
+
 use super::*;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
@@ -8,68 +15,90 @@ pub enum SearchStep {
     RowDeselected(usize),
 }
 
-pub struct Search<'m, C = IncludeAll, R = IncludeAll, F = NoOp> {
+pub struct Search<'m, C = NoFilter, R = NoFilter, F = NoCallback> {
     matrix: &'m mut Matrix,
     col_filter: C,
     row_filter: R,
     search_callback: F,
 }
 
-/// Objects which can filter the rows and columns of a matrix before a search.
+// -------------------------------------------------------------------------------------------------
+// MARK: `Search` traits
+// -------------------------------------------------------------------------------------------------
+
+/// Sealed traits to prevent implementations of the [`MatrixFilter`] and [`SearchCallback`] traits outside of this
+/// module.
 ///
-/// This trait is implemented for [`IncludeAll`] (the marker type for the default implementation) and for all
+/// We need two traits instead of one `private::Sealed` trait because trying to implement a single `Sealed` trait on
+/// both `FnMut(usize) -> bool` and `FnMut(SearchStep)` results in an overlapping-impl error: both are treated as the
+/// lone `FnMut` trait (despite the fact that `FnMut` is actually parameterized as `FnMut<Args>`; surely they should be
+/// separate? Maybe that's a job for the next generation of the trait solver...).
+mod sealed {
+    pub trait Filter {}
+    pub trait Callback {}
+}
+
+/// Marker trait that can filter the rows and columns of a matrix before a search.
+///
+/// This trait is implemented for [`NoFilter`] (the marker type for the default implementation) and for all
 /// <code>[FnMut]\(usize) -> bool</code> closures.
 pub trait MatrixFilter {
-    fn include(&mut self, row: usize) -> bool;
+    fn include(&mut self, index: usize) -> bool;
 }
 
-/// Callback for events during searches of a DLX [`Matrix`].
-///
-/// This trait is implemented for [`NoOp`] (the marker type for the default implementation) and for all
-/// <code>[FnMut]\([SearchStep])</code> closures.
-pub trait SearchCallback {
-    fn call(&mut self, step: SearchStep);
+impl<F: FnMut(usize) -> bool> sealed::Filter for F {}
+impl<F: FnMut(usize) -> bool> MatrixFilter for F {
+    fn include(&mut self, index: usize) -> bool {
+        (self)(index)
+    }
 }
 
+/// Empty marker type that serves as the default row and column [`MatrixFilter`] for a DLX [`Search`].
+pub struct NoFilter;
 
-/// Empty type that serves as the default row and column [`MatrixFilter`] for a DLX [`Search`].
-pub struct IncludeAll;
-
-/// Empty type that serves as the default [`SearchCallback`] callback for a DLX [`Search`].
-pub struct NoOp;
-
-
-impl MatrixFilter for IncludeAll {
-    fn include(&mut self, _row: usize) -> bool {
+impl sealed::Filter for NoFilter {}
+impl MatrixFilter for NoFilter {
+    fn include(&mut self, _index: usize) -> bool {
         true
     }
 }
 
-impl SearchCallback for NoOp {
-    fn call(&mut self, _step: SearchStep) {
-        /* Do nothing. */
-    }
+/// Callback for events during searches of a DLX [`Matrix`].
+///
+/// This trait is implemented for [`NoCallback`] (the marker type for the default implementation) and for all
+/// <code>[FnMut]\([SearchStep])</code> closures.
+pub trait SearchCallback: sealed::Callback {
+    fn call(&mut self, step: SearchStep);
 }
 
-impl<F: FnMut(usize) -> bool> MatrixFilter for F {
-    fn include(&mut self, row: usize) -> bool {
-        (self)(row)
-    }
-}
-
+impl<F: FnMut(SearchStep)> sealed::Callback for F {}
 impl<F: FnMut(SearchStep)> SearchCallback for F {
     fn call(&mut self, step: SearchStep) {
         (self)(step)
     }
 }
 
+/// Empty marker type that serves as the default [`SearchCallback`] callback for a DLX [`Search`].
+pub struct NoCallback;
+
+impl sealed::Callback for NoCallback {}
+impl SearchCallback for NoCallback {
+    fn call(&mut self, _step: SearchStep) {
+        /* Do nothing. */
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// MARK: `Search` methods
+// -------------------------------------------------------------------------------------------------
+
 impl<'m> Search<'m> {
     pub(super) fn new(matrix: &'m mut Matrix) -> Self {
         Self {
             matrix,
-            col_filter: IncludeAll,
-            row_filter: IncludeAll,
-            search_callback: NoOp,
+            col_filter: NoFilter,
+            row_filter: NoFilter,
+            search_callback: NoCallback,
         }
     }
 }
@@ -102,6 +131,10 @@ impl<'m, C, R, F> Search<'m, C, R, F> {
         }
     }
 }
+
+// ------------------------------------------------------------------------------------------------
+// MARK: Search impl
+// ------------------------------------------------------------------------------------------------
 
 impl<'m, C, R, F> Search<'m, C, R, F>
 where
