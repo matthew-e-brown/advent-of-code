@@ -154,3 +154,24 @@ impl From<RowIndex> for usize {
         value.to_usize()
     }
 }
+
+macro_rules! impl_debug {
+    ($name:ident) => {
+        index_impl!($name; @debug_as());
+    };
+    ($name:ident; @debug_as($($debug_val:expr => $debug_as:literal),*$(,)?)) => {
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                $(if *self == $debug_val {
+                    return write!(f, $debug_as);
+                })*
+
+                write!(f, concat!(stringify!($name), "({})"), self.0)
+            }
+        }
+    };
+}
+
+impl_debug!(NodeIndex; @debug_as(Self::ROOT => "NodeIndex::ROOT"));
+impl_debug!(ColIndex; @debug_as(Self::NONE => "ColIndex::ROOT"));
+impl_debug!(RowIndex; @debug_as(Self::NONE => "RowIndex::ROOT"));

@@ -1,11 +1,13 @@
 #![allow(dead_code)]
 
 mod indices;
+mod search;
 
 use std::borrow::Borrow;
 use std::range::Range;
 
 use self::indices::*;
+use self::search::Search;
 
 #[derive(Clone)]
 pub struct Matrix {
@@ -136,6 +138,10 @@ impl Matrix {
         self.nodes.shrink_to_fit();
         self.col_headers.shrink_to_fit();
         self.row_headers.shrink_to_fit();
+    }
+
+    pub fn search(&mut self) -> Search<'_> {
+        Search::new(self)
     }
 
     fn root(&self) -> &Node {
