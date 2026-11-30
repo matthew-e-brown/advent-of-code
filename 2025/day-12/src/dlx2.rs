@@ -78,6 +78,16 @@ impl RowHeader {
     fn is_empty(&self) -> bool {
         self.num_nodes == 0
     }
+
+    fn choose(&mut self) {
+        debug_assert!(!self.is_chosen);
+        self.is_chosen = true;
+    }
+
+    fn unchoose(&mut self) {
+        debug_assert!(self.is_chosen);
+        self.is_chosen = false;
+    }
 }
 
 impl ColHeader {
@@ -174,6 +184,14 @@ impl Matrix {
 
     fn col_header_node_mut(&mut self, i: ColIndex) -> &mut Node {
         &mut self.nodes[self.col_headers[i.to_usize()].node.to_usize()]
+    }
+
+    fn col_header_for_node(&self, i: NodeIndex) -> &ColHeader {
+        self.col_header(self.node(i).col)
+    }
+
+    fn col_header_for_node_mut(&mut self, i: NodeIndex) -> &mut ColHeader {
+        self.col_header_mut(self.node(i).col)
     }
 
     fn row_header(&self, i: RowIndex) -> &RowHeader {
