@@ -2,9 +2,10 @@ use super::*;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub enum SearchStep {
-    PickColumn(usize),
-    SelectRow(usize),
-    DeselectRow(usize),
+    ColumnPicked(usize),
+    ColumnFailed(usize),
+    RowSelected(usize),
+    RowDeselected(usize),
 }
 
 pub struct Search<'m, C = IncludeAll, R = IncludeAll, F = NoOp> {
@@ -123,14 +124,14 @@ where
         let mut removed_rows = Vec::<RowIndex>::new();
 
         for col_idx in (0..matrix.num_cols()).map(ColIndex::from_usize) {
-            if col_filter.include(col_idx.to_usize()) || matrix.col_header(col_idx).cover_count == 0 {
+            if !col_filter.include(col_idx.to_usize()) || matrix.col_header(col_idx).cover_count == 0 {
                 removed_cols.push(col_idx);
                 matrix.remove_column(col_idx);
             }
         }
 
         for row_idx in (0..matrix.num_rows()).map(RowIndex::from_usize) {
-            if row_filter.include(row_idx.to_usize()) {
+            if !row_filter.include(row_idx.to_usize()) {
                 removed_rows.push(row_idx);
                 todo!("remove row {row_idx:?}");
             }
@@ -198,7 +199,7 @@ impl Matrix {
             PickResult::SearchFailure => return false,
         };
 
-        cb.on_search_step(SearchStep::PickColumn(col.to_usize()));
+        cb.on_search_step(SearchStep::ColumnPicked(col.to_usize()));
 
         // 2. Start picking rows for this column.
         let col_head_idx: NodeIndex = self.col_header(col).node;
@@ -206,7 +207,7 @@ impl Matrix {
         while r != col_head_idx {
             let row_idx = self.node(r).row.to_usize();
             curr_solution.push(row_idx);
-            cb.on_search_step(SearchStep::SelectRow(row_idx));
+            cb.on_search_step(SearchStep::RowSelected(row_idx));
 
             // 3. Remove this row from all its columns. They can no longer see the row. This includes the column we
             //    started in.
@@ -224,11 +225,12 @@ impl Matrix {
             }
 
             // Try the next row:
-            cb.on_search_step(SearchStep::DeselectRow(row_idx));
+            cb.on_search_step(SearchStep::RowDeselected(row_idx));
             curr_solution.pop();
             r = self.node(r).down;
         }
 
+        cb.on_search_step(SearchStep::ColumnFailed(col.to_usize()));
         false
     }
 

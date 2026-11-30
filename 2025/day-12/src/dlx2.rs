@@ -1,7 +1,8 @@
 #![allow(dead_code)]
 
 mod indices;
-mod search;
+pub mod search;
+#[cfg(test)] mod tests;
 
 use std::borrow::Borrow;
 use std::range::Range;
@@ -9,14 +10,14 @@ use std::range::Range;
 use self::indices::*;
 use self::search::Search;
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Matrix {
     nodes: Vec<Node>,
     col_headers: Vec<ColHeader>,
     row_headers: Vec<RowHeader>,
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 struct Node {
     row: RowIndex,
     col: ColIndex,
@@ -26,7 +27,7 @@ struct Node {
     right: NodeIndex,
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 struct ColHeader {
     /// This header's own index in [`Matrix::col_headers`].
     index: ColIndex,
@@ -40,7 +41,7 @@ struct ColHeader {
     node: NodeIndex,
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 struct RowHeader {
     /// This header's own index in [`Matrix::row_headers`].
     index: RowIndex,
@@ -71,6 +72,12 @@ impl Default for NewColumn {
     /// Denotes a new column which is **required** and has a cover-count of **one*.
     fn default() -> Self {
         Self::Required(1)
+    }
+}
+
+impl NewColumn {
+    pub fn repeat(self, count: usize) -> std::iter::RepeatN<Self> {
+        std::iter::repeat_n(self, count)
     }
 }
 
@@ -329,6 +336,7 @@ impl Matrix {
             self.node_mut(last_in_row).right = new_node_idx;
 
             self.row_header_mut(row_idx).num_nodes += 1;
+            self.col_header_mut(col_idx).num_nodes += 1;
         }
 
         row_idx.to_usize()
@@ -693,12 +701,14 @@ impl<'a> ColumnMut<'a> {
             .is_some()
     }
 
-    pub fn set_cover_count(&mut self, count: usize) {
+    pub fn set_cover_count(&mut self, count: usize) -> &mut Self {
         self.header_mut().cover_count = count;
+        self
     }
 
-    pub fn set_required(&mut self, required: bool) {
+    pub fn set_required(&mut self, required: bool) -> &mut Self {
         self.header_mut().is_required = required;
+        self
     }
 
     pub fn insert_node(&mut self, row_index: usize) -> bool {
