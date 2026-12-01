@@ -1,11 +1,26 @@
 mod dlx;
-mod dlx2;
 mod input;
 
-use indexmap::IndexSet;
-
-use self::dlx::{Column, Matrix};
+use self::dlx::{Matrix, NewColumn};
 use self::input::Transform;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ColLabel {
+    Present(usize),
+    Tile(usize, usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct RowLabel {
+    index: usize,
+    position: (usize, usize),
+    transform: Transform,
+}
+
+/// Generates an iterator over all (x, y) positions inside of a grid of size (w, h).
+fn all_positions(w: usize, h: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..h).flat_map(move |y| (0..w).map(move |x| (x, y)))
+}
 
 fn main() {
     let input = aoc_utils::puzzle_input();
@@ -42,73 +57,66 @@ fn main() {
             max_height = max_height.max(region.height());
         }
 
-        // For columns, we need:
-        // - One required column for each present shape.
-        // - One optional column for each of the tiles in the board.
-        // For now, we'll insert everything with the default column counts
-        let num_cols = shapes.len() + (max_width * max_height);
-        let mut col_labels = IndexSet::<Criteria>::with_capacity(num_cols);
-        let mut row_labels = IndexSet::<PresentPlacement>::new();
+        let start_time = std::time::Instant::now();
 
-        let mut builder = Matrix::builder_with_capacity(num_cols);
+        let mut matrix = Matrix::new();
+        let mut col_labels = Vec::<ColLabel>::new();
+        let mut row_labels = Vec::<RowLabel>::new();
 
         for i in 0..shapes.len() {
-            col_labels.insert(Criteria::Present(i));
-            builder.push_column(Column::required());
+            col_labels.push(ColLabel::Present(i));
+            matrix.push_column(NewColumn::Required(1));
         }
 
-        for y in 0..max_height {
-            for x in 0..max_width {
-                col_labels.insert(Criteria::Tile(x, y));
-                builder.push_column(Column::optional());
-            }
+        for (x, y) in all_positions(max_width, max_height) {
+            col_labels.push(ColLabel::Tile(x, y));
+            matrix.push_column(NewColumn::Optional(1));
         }
-
-        let mut builder = builder.finish_columns();
 
         // Now, for all possible positions of all possible puzzle pieces...
         for (i, shape) in shapes.iter().enumerate() {
             for transform in Transform::VARIANTS {
                 let shape = shape.with_transform(transform);
 
-                let mut y = 0;
-                while y + shape.height() < max_height {
-                    let mut x = 0;
-                    while x + shape.width() < max_width {
-                        // (i, (x, y), transform) now give us all the information we need to label the choice. Now we
-                        // just need to figure out which columns it intersects with.
-                        row_labels.insert(PresentPlacement {
-                            index: i,
-                            position: (x, y),
-                            transform,
-                        });
+                // Loop while: (y + shape.height() < max_height) ==> (y < max_height - shape.height()).
+                // If the shape is too large to fit on any board, it doesn't get included at all (saturate at 0).
+                let max_y = max_height.saturating_sub(shape.height());
+                let max_x = max_width.saturating_sub(shape.width());
+                for (x, y) in all_positions(max_x, max_y) {
+                    // (i, (x, y), transform) now give us all the information we need to label the choice. Now we
+                    // just need to figure out which columns it intersects with.
+                    row_labels.push(RowLabel {
+                        index: i,
+                        position: (x, y),
+                        transform,
+                    });
 
-                        let row_columns = shape.points().iter().map(|&(px, py)| {
-                            // - There are `shape.len()` points before the column for tile (0, 0).
-                            // - Then, the tiles (x, 0) live at indices (shapes.len() + x);
-                            // - Therefore, the tiles (x, y) live at (shapes.len() + x + (max_width * y)).
-                            let tx = x + px;
-                            let ty = y + py;
-                            shapes.len() + tx + (ty * max_width)
-                        });
-
-                        builder.push_row(row_columns);
-
-                        x += 1;
-                    }
-                    y += 1;
+                    matrix.push_row(shape.points().iter().map(|&(point_x, point_y)| {
+                        // - There are `shape.len()` points before the column for tile (0, 0).
+                        // - Then, the tiles (x, 0) live at indices (shapes.len() + x);
+                        // - Therefore, the tiles (x, y) live at (shapes.len() + x + (max_width * y)).
+                        let tx = x + point_x;
+                        let ty = y + point_y;
+                        shapes.len() + tx + (ty * max_width)
+                    }));
                 }
             }
         }
 
-        let matrix = builder.build();
+        matrix.shrink_to_fit();
+        col_labels.shrink_to_fit();
+        row_labels.shrink_to_fit();
+
+        let build_time = start_time.elapsed();
 
         println!(
-            "Total matrix size:\n{} nodes\n{} col headers\n{} row headers",
+            "Total matrix size:\ncolumns: {}\n   rows: {}\n  nodes: {}",
+            matrix.num_cols(),
+            matrix.num_rows(),
             matrix.num_nodes(),
-            matrix.num_col_headers(),
-            matrix.num_row_headers(),
-        )
+        );
+
+        println!("Time to construct: {build_time:?}");
 
         /* // Now, for each region, do a prepared search where we configure the columns first.
         for (i, region) in possible_regions.iter().enumerate() {
@@ -126,18 +134,4 @@ fn main() {
             }
         } */
     }
-}
-
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Criteria {
-    Present(usize),
-    Tile(usize, usize),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct PresentPlacement {
-    index: usize,
-    position: (usize, usize),
-    transform: Transform,
 }
