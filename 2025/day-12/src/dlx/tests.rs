@@ -1,5 +1,4 @@
-use super::build::Column;
-use super::{ColIndex, Matrix, Node, NodeIndex, RowIndex};
+use super::{ColIndex, Matrix, NewColumn, Node, NodeIndex, RowIndex};
 
 /// Creates a new `Node { ... }` literal by manually specifying indices in `U, D, L, R` order.
 ///
@@ -17,16 +16,16 @@ macro_rules! node {
     (@r:) => (RowIndex::NONE);
     (@c:) => (ColIndex::NONE);
     // If the 'r: ...' or 'c: ...' weren't missing, they get passed through as-is.
-    (@r: $row:expr) => (RowIndex($row));
-    (@c: $col:expr) => (ColIndex($col));
+    (@r: $row:expr) => (RowIndex::from_usize($row));
+    (@c: $col:expr) => (ColIndex::from_usize($col));
     (@impl: $u:expr, $d:expr, $l:expr, $r:expr, row: $row_idx:expr, col: $col_idx:expr) => {
         Node {
             col: $col_idx,
             row: $row_idx,
-            up: NodeIndex($u),
-            down: NodeIndex($d),
-            left: NodeIndex($l),
-            right: NodeIndex($r),
+            up: NodeIndex::from_usize($u),
+            down: NodeIndex::from_usize($d),
+            left: NodeIndex::from_usize($l),
+            right: NodeIndex::from_usize($r),
         }
     };
 }
@@ -44,13 +43,12 @@ macro_rules! node {
 #[test]
 fn build_simple() {
     let matrix = Matrix::builder()
-        .columns(Column::required().repeat(4))
-        .finish_columns()
+        .columns(NewColumn::Required(1).repeat(4))
         .row([0, 2])
         .row([0, 2, 3])
         .row([1])
         .row([2, 3])
-        .build();
+        .finish();
 
     // To ensure valid construction, we manually specify what the nodes should look like:
     #[rustfmt::skip]
@@ -80,15 +78,14 @@ fn build_simple() {
 #[test]
 fn solve_simple() {
     let mut matrix = Matrix::builder()
-        .columns(Column::required().repeat(4))
-        .finish_columns()
+        .columns(NewColumn::Required(1).repeat(4))
         .row([0, 2])
         .row([0, 2, 3])
         .row([1])
         .row([2, 3])
-        .build();
+        .finish();
 
-    let solution = matrix.search();
+    let solution = matrix.search().execute();
     println!("Solution: {solution:?}");
 }
 
@@ -111,17 +108,16 @@ fn solve_simple() {
 #[test]
 fn solve_wikipedia() {
     let mut matrix = Matrix::builder()
-        .columns(Column::required().repeat(7))
-        .finish_columns()
+        .columns(NewColumn::Required(1).repeat(7))
         .row([0, 3, 6])
         .row([0, 3])
         .row([3, 4, 6])
         .row([2, 4, 5])
         .row([1, 2, 5])
         .row([1, 6])
-        .build();
+        .finish();
 
-    let solution = matrix.search();
+    let solution = matrix.search().execute();
     println!("Solution: {solution:?}");
 }
 
@@ -129,10 +125,9 @@ fn solve_wikipedia() {
 #[test]
 fn solve_notebook() {
     let mut matrix = Matrix::builder()
-        .column(Column::required().with_count(2))
-        .column(Column::required().with_count(1))
-        .columns(Column::optional().repeat(8))
-        .finish_columns()
+        .column(NewColumn::Required(2))
+        .column(NewColumn::Required(1))
+        .columns(NewColumn::Optional(1).repeat(8))
         .rows([
             &[0, 2, 3],
             &[0, 3, 4],
@@ -144,8 +139,8 @@ fn solve_notebook() {
             &[1, 4, 7, 8],
             &[1, 5, 8, 9],
         ] as [&[usize]; _])
-        .build();
+        .finish();
 
-    let solution = matrix.search();
+    let solution = matrix.search().execute();
     println!("Solution: {solution:?}");
 }

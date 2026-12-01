@@ -81,6 +81,7 @@ impl Region {
         &self.counts
     }
 
+    #[allow(dead_code)]
     pub fn is_in_bounds(&self, x: usize, y: usize) -> bool {
         x < self.width && y < self.height
     }

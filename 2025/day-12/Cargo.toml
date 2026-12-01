@@ -12,3 +12,9 @@ thiserror = "2.0.21"
 # Used to make writing tests for the puzzle shapes a bit easier.
 pretty_assertions = "1.4"
 indoc = "2.0"
+
+[features]
+node-idx-usize = []
+col-idx-usize = []
+row-idx-usize = []
+wide-idx = ["node-idx-usize", "col-idx-usize", "row-idx-usize"]
