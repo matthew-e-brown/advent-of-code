@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "2024/day-*",
     "2025/day-*",
+    "2026/day-*",
     "aoc_utils",
     "archive/*-day-*",
 ]
