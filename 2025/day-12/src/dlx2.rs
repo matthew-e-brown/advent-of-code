@@ -104,50 +104,56 @@ impl ColHeader {
 }
 
 impl Matrix {
+    /// Creates a new DLX [`Matrix`].
     pub fn new() -> Matrix {
-        let root = Node {
+        Matrix::with_capacities(None, None, None)
+    }
+
+    /// Creates a new DLX [`Matrix`] with preallocated capacity for the given amount of columns, rows, and nodes.
+    ///
+    /// Node that `node_cap` does not include the space required for the columns' internal "header" nodes nor the
+    /// internal root node.
+    pub fn with_capacities(col_cap: Option<usize>, row_cap: Option<usize>, node_cap: Option<usize>) -> Matrix {
+        let col_headers = col_cap.map(Vec::with_capacity).unwrap_or_default();
+        let row_headers = row_cap.map(Vec::with_capacity).unwrap_or_default();
+
+        // For nodes, we want the provided `node_cap` to include the space required for the columns.
+        let node_cap = node_cap.unwrap_or(0) + col_cap.unwrap_or(0) + 1;
+        let mut nodes = Vec::with_capacity(node_cap);
+
+        nodes.push(Node {
             row: RowIndex::NONE,
             col: ColIndex::NONE,
             up: NodeIndex::ROOT,
             down: NodeIndex::ROOT,
             left: NodeIndex::ROOT,
             right: NodeIndex::ROOT,
-        };
+        });
 
-        Matrix {
-            nodes: vec![root],
-            col_headers: Vec::new(),
-            row_headers: Vec::new(),
-        }
+        Matrix { nodes, col_headers, row_headers }
     }
 
-    /// Creates a new matrix with the given number of columns pre-pushed into the internal `nodes` array.
-    ///
-    /// Column headers are pre-added as [`NewColumn::default`]. Use [`Matrix::extend_columns`] to specify column counts.
-    pub fn new_n_columns(num_cols: usize) -> Matrix {
-        let mut out = Self::new();
-        for _ in 0..num_cols {
-            out.push_column(NewColumn::default());
-        }
-        out
+    /// Creates a new [`MatrixBuilder`].
+    pub fn builder() -> MatrixBuilder {
+        MatrixBuilder::new()
     }
 
-    /// Returns the number of columns in this matrix.
+    /// Returns the number of columns in this DLX [`Matrix`].
     pub fn num_cols(&self) -> usize {
         self.col_headers.len()
     }
 
-    /// Returns the number of rows in this matrix.
+    /// Returns the number of rows in this DLX [`Matrix`].
     pub fn num_rows(&self) -> usize {
         self.row_headers.len()
     }
 
-    /// Returns the total number of nodes in this matrix.
+    /// Returns the number of nodes in this DLX [`Matrix`].
     ///
-    /// This number includes the head nodes of each column as well as the root node; for a count of just the internal
-    /// nodes, use `num_nodes() - num_cols() - 1`.
+    /// This number does not include the head nodes at the start of each column nor the root node. For the full number,
+    /// including internal nodes, use `num_nodes() + num_cols() + 1`.
     pub fn num_nodes(&self) -> usize {
-        self.nodes.len()
+        self.nodes.len() - self.num_cols() - 1
     }
 
     /// Shrinks the capacities of all internal vectors of this matrix to be as small as possible.
@@ -157,6 +163,7 @@ impl Matrix {
         self.row_headers.shrink_to_fit();
     }
 
+    /// Starts a new [`Search`] of this matrix. Use [`Search::execute()`] to run the search.
     pub fn search(&mut self) -> Search<'_> {
         Search::new(self)
     }
@@ -280,7 +287,7 @@ impl Matrix {
     }
 
     pub fn push_row<R: NewRow>(&mut self, new_row: R) -> usize {
-        let indices = new_row.column_indices();
+        let indices = new_row.columns();
         let row_idx = RowIndex::from_usize(self.row_headers.len());
 
         self.row_headers.push(RowHeader {
@@ -373,7 +380,7 @@ impl Matrix {
         let est_row_size = match rows.next() {
             None => 0,
             Some(row) => {
-                let indices = row.column_indices();
+                let indices = row.columns();
                 let size = est_size_hint(&indices);
                 self.push_row(indices);
                 size
@@ -540,8 +547,8 @@ fn est_size_hint<I: Iterator>(iter: &I) -> usize {
 /// This trait is automatically implemented for any iterator over `usize` or `&usize` (or anything else that implements
 /// [`Borrow<usize>`]).
 pub trait NewRow {
-    /// Gets an iterator over the indices of the columns this row's nodes are in.
-    fn column_indices(self) -> impl Iterator<Item = usize>;
+    /// Returns an iterator of the columns (represented by their indices) this row's nodes should be placed into.
+    fn columns(self) -> impl Iterator<Item = usize>;
 }
 
 impl<I, T> NewRow for I
@@ -549,10 +556,72 @@ where
     I: IntoIterator<Item = T>,
     T: Borrow<usize>,
 {
-    fn column_indices(self) -> impl Iterator<Item = usize> {
+    fn columns(self) -> impl Iterator<Item = usize> {
         self.into_iter().map(|x| *x.borrow())
     }
 }
+
+// -------------------------------------------------------------------------------------------------
+// MARK: Builder
+// -------------------------------------------------------------------------------------------------
+
+/// A builder API for constructing a DLX [`Matrix`].
+pub struct MatrixBuilder {
+    matrix: Matrix,
+}
+
+impl MatrixBuilder {
+    /// Creates a new [`MatrixBuilder`].
+    pub fn new() -> Self {
+        Self { matrix: Matrix::new() }
+    }
+
+    /// Creates a new [`MatrixBuilder`] enough preallocated capacity to hold the given number of columns, rows, and
+    /// internal nodes.
+    pub fn with_capacities(col_cap: Option<usize>, row_cap: Option<usize>, node_cap: Option<usize>) -> MatrixBuilder {
+        Self {
+            matrix: Matrix::with_capacities(col_cap, row_cap, node_cap),
+        }
+    }
+
+    pub fn column(mut self, new_column: NewColumn) -> Self {
+        self.matrix.push_column(new_column);
+        self
+    }
+
+    pub fn columns(mut self, new_columns: impl IntoIterator<Item = NewColumn>) -> Self {
+        self.matrix.extend_columns(new_columns);
+        self
+    }
+
+    pub fn row<R: NewRow>(mut self, new_row: R) -> Self {
+        self.matrix.push_row(new_row);
+        self
+    }
+
+    pub fn rows<R: NewRow>(mut self, new_rows: impl IntoIterator<Item = R>) -> Self {
+        self.matrix.extend_rows(new_rows);
+        self
+    }
+
+    pub fn column_set_required(mut self, index: usize, required: bool) -> Self {
+        self.matrix.column_mut(index).set_required(required);
+        self
+    }
+
+    pub fn column_set_column_cover(mut self, index: usize, count: usize) -> Self {
+        self.matrix.column_mut(index).set_cover_count(count);
+        self
+    }
+
+    pub fn finish(self) -> Matrix {
+        self.matrix
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// MARK: Ref types
+// -------------------------------------------------------------------------------------------------
 
 /// A reference to a specific column in a DLX [`Matrix`].
 #[derive(Clone, Copy)]

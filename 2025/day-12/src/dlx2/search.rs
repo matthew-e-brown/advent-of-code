@@ -93,7 +93,16 @@ impl SearchCallback for NoCallback {
 // -------------------------------------------------------------------------------------------------
 
 impl<'m> Search<'m> {
-    pub(super) fn new(matrix: &'m mut Matrix) -> Self {
+    /// Constructs a new search over the given matrix.
+    ///
+    /// Use [`filter_cols`], [`filter_rows`], and [`search_callback`] to configure the search, and [`execute`] to run
+    /// it.
+    ///
+    /// [`filter_cols`]: Self::filter_cols
+    /// [`filter_rows`]: Self::filter_rows
+    /// [`search_callback`]: Self::search_callback
+    /// [`execute`]: Self::execute
+    pub fn new(matrix: &'m mut Matrix) -> Self {
         Self {
             matrix,
             col_filter: NoFilter,
@@ -142,7 +151,7 @@ where
     R: MatrixFilter,
     F: SearchCallback,
 {
-    /// Execute the search.
+    /// Executes the search.
     pub fn execute(self) -> Option<Vec<usize>> {
         let Self {
             matrix,
