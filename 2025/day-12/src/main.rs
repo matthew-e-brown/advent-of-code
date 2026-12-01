@@ -1,21 +1,13 @@
 mod dlx;
 mod input;
 
+use std::collections::VecDeque;
+use std::ops::AddAssign;
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant};
+
 use self::dlx::{Matrix, NewColumn};
-use self::input::Transform;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum ColLabel {
-    Present(usize),
-    Tile(usize, usize),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct RowLabel {
-    index: usize,
-    position: (usize, usize),
-    transform: Transform,
-}
+use self::input::{PresentShape, Region, Transform};
 
 /// Generates an iterator over all (x, y) positions inside of a grid of size (w, h).
 fn all_positions(w: usize, h: usize) -> impl Iterator<Item = (usize, usize)> {
@@ -31,7 +23,7 @@ fn main() {
     // fancy.
     //
     // Once those regions have been eliminated, we can build our DLX matrix to the maximum size it will need.
-    let mut possible_regions = Vec::new();
+    let mut possible_regions = VecDeque::new();
 
     for (i, region) in regions.into_iter().enumerate() {
         let counts = region.counts().iter().copied().enumerate();
@@ -42,96 +34,142 @@ fn main() {
                 println!("Region {i} failed preliminary area check: {region}");
             }
         } else {
-            possible_regions.push(region);
+            possible_regions.push_back((i, region));
         }
     }
 
-    // If there are any regions remaining, then we can move onto the complicated stuff.
-    if possible_regions.len() > 0 {
-        // First, figure out what the largest width and height of all the regions are. This will determine the overall
-        // size we need for our DLX matrix.
-        let mut max_width = possible_regions[0].width();
-        let mut max_height = possible_regions[0].height();
-        for region in &possible_regions[1..] {
-            max_width = max_width.max(region.width());
-            max_height = max_height.max(region.height());
-        }
+    let job_queue = Mutex::new(possible_regions);
+    let (sender, receiver) = mpsc::channel::<(usize, usize, TempStats)>();
+    let num_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8) - 1;
 
-        let start_time = std::time::Instant::now();
+    std::thread::scope(|scope| {
+        let start_time = Instant::now();
 
-        let mut matrix = Matrix::new();
-        let mut col_labels = Vec::<ColLabel>::new();
-        let mut row_labels = Vec::<RowLabel>::new();
+        for thread_id in 0..num_threads {
+            let shapes = &shapes;
+            let sender = sender.clone();
+            let job_queue = &job_queue;
+            scope.spawn(move || {
+                loop {
+                    // Try and pull the next job off the queue
+                    let Some((i, region)) = job_queue.lock().expect("mutex poisoned").pop_front() else {
+                        break;
+                    };
 
-        for i in 0..shapes.len() {
-            col_labels.push(ColLabel::Present(i));
-            matrix.push_column(NewColumn::required());
-        }
-
-        for (x, y) in all_positions(max_width, max_height) {
-            col_labels.push(ColLabel::Tile(x, y));
-            matrix.push_column(NewColumn::optional());
-        }
-
-        // Now, for all possible positions of all possible puzzle pieces...
-        for (i, shape) in shapes.iter().enumerate() {
-            for transform in Transform::VARIANTS {
-                let shape = shape.with_transform(transform);
-
-                // Loop while: (y + shape.height() < max_height) ==> (y < max_height - shape.height()).
-                // If the shape is too large to fit on any board, it doesn't get included at all (saturate at 0).
-                let max_y = max_height.saturating_sub(shape.height());
-                let max_x = max_width.saturating_sub(shape.width());
-                for (x, y) in all_positions(max_x, max_y) {
-                    // (i, (x, y), transform) now give us all the information we need to label the choice. Now we
-                    // just need to figure out which columns it intersects with.
-                    row_labels.push(RowLabel {
-                        index: i,
-                        position: (x, y),
-                        transform,
-                    });
-
-                    matrix.push_row(shape.points().iter().map(|&(point_x, point_y)| {
-                        // - There are `shape.len()` points before the column for tile (0, 0).
-                        // - Then, the tiles (x, 0) live at indices (shapes.len() + x);
-                        // - Therefore, the tiles (x, y) live at (shapes.len() + x + (max_width * y)).
-                        let tx = x + point_x;
-                        let ty = y + point_y;
-                        shapes.len() + tx + (ty * max_width)
-                    }));
+                    // Build the matrix and send the stats:
+                    let (matrix, _, duration) = build_matrix(&region, shapes);
+                    let stats = TempStats::new(&matrix, duration);
+                    sender.send((thread_id, i, stats)).expect("channel hung up");
                 }
-            }
+            });
         }
 
-        matrix.shrink_to_fit();
-        col_labels.shrink_to_fit();
-        row_labels.shrink_to_fit();
+        // Drop the last non-cloned sender to make sure the channel hangs up correctly when the last worker is done.
+        drop(sender);
 
-        let build_time = start_time.elapsed();
+        // No, this table was not vibe-coded.
+        // Yes, it was entirely hand-made by copy-pasting symbols from multiple websites.
+        // Yes, this table is completely temporary and will go away in the next commit.
+        // Yes, I am insane.
+        println!("╔════════╤════════╤═════════════╤═════════════╤═══════════════╤════════════════╗");
+        println!("║ Thread │ Region │ Columns     │ Rows        │ Nodes         │ Time to build  ║");
+        println!("╟────────┼────────┼─────────────┼─────────────┼───────────────┼────────────────╢");
 
-        println!(
-            "Total matrix size:\ncolumns: {}\n   rows: {}\n  nodes: {}",
-            matrix.num_cols(),
-            matrix.num_rows(),
-            matrix.num_nodes(),
-        );
+        let mut total_stats = TempStats::default();
 
-        println!("Time to construct: {build_time:?}");
+        while let Ok((thread_id, region, stats @ TempStats { cols, rows, nodes, duration })) = receiver.recv() {
+            println!("║ {thread_id:>6} │ {region:>6} │ {cols:>11} │ {rows:>11} │ {nodes:>13} │ {duration:>14.2?} ║");
+            total_stats += stats;
+        }
 
-        /* // Now, for each region, do a prepared search where we configure the columns first.
-        for (i, region) in possible_regions.iter().enumerate() {
-            let result = matrix.prepared_search(|idx| match col_labels[idx] {
-                Criteria::Present(i) => region.counts()[i],
-                Criteria::Tile(x, y) => region.is_in_bounds(x, y).then_some(1).unwrap_or(0),
-            });
+        {
+            let TempStats { cols, rows, nodes, duration } = total_stats;
+            let walltime = start_time.elapsed();
+            println!("╟────────┴────────┴─────────────┴─────────────┴───────────────┼────────────────╢");
+            println!("║                                              Total columns: │ {cols:>14} ║");
+            println!("║                                                 Total rows: │ {rows:>14} ║");
+            println!("║                                                Total nodes: │ {nodes:>14} ║");
+            println!("║                                             Total CPU Time: │ {duration:>14.2?} ║");
+            println!("║                                                  Wall Time: │ {walltime:>14.2?} ║");
+            println!("╚═════════════════════════════════════════════════════════════╧════════════════╝");
+        }
+    });
+}
 
-            match result {
-                Some(row_indices) => {
-                    let mapped = row_indices.into_iter().map(|i| (i, row_labels[i])).collect::<Box<[_]>>();
-                    println!("Region #{i}: {mapped:#?}");
-                },
-                None => println!("Region #{i}: No solution found."),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct RowLabel {
+    index: usize,
+    position: (usize, usize),
+    transform: Transform,
+}
+
+fn build_matrix(region: &Region, shapes: &[PresentShape]) -> (Matrix, Vec<RowLabel>, std::time::Duration) {
+    let start_time = Instant::now();
+
+    let mut row_labels = Vec::<RowLabel>::new();
+
+    // We have:
+    // - One required column for each of the present shapes, each with a cover-count from that specific region.
+    // - One optional column, with a cover-count of 1, for each tile in the region.
+    let shape_cols = (0..shapes.len()).map(|i| NewColumn::required().cover_count(region.counts()[i]));
+    let tile_cols = NewColumn::optional().repeat(region.width() * region.height());
+    let mut matrix = Matrix::builder().columns(shape_cols).columns(tile_cols).finish();
+
+    // One row for each position that a shape could be placed on.
+    for (i, shape) in shapes.iter().enumerate() {
+        for transform in Transform::VARIANTS {
+            let shape = shape.with_transform(transform);
+            // Loop while: (y + shape.height() < max_height) ==> (y < max_height - shape.height()).
+            // If the shape is too large to fit on any board, it doesn't get included at all (saturate at 0).
+            let max_y = region.height().saturating_sub(shape.height());
+            let max_x = region.width().saturating_sub(shape.width());
+            for (x, y) in all_positions(max_x, max_y) {
+                matrix.push_row(shape.points().into_iter().map(|(point_x, point_y)| {
+                    // - There are `shape.len()` points before the column for tile (0, 0).
+                    // - Then, the tiles (x, 0) live at indices (shapes.len() + x);
+                    // - Therefore, the tiles (x, y) live at (shapes.len() + x + (region.width() * y)).
+                    let tx = x + point_x;
+                    let ty = y + point_y;
+                    shapes.len() + tx + (ty * region.width())
+                }));
+
+                row_labels.push(RowLabel {
+                    index: i,
+                    position: (x, y),
+                    transform,
+                });
             }
-        } */
+        }
+    }
+
+    (matrix, row_labels, start_time.elapsed())
+}
+
+/// Temporary little struct so I can see how long matrix construction is taking.
+#[derive(Default, Clone, Copy)]
+struct TempStats {
+    cols: usize,
+    rows: usize,
+    nodes: usize,
+    duration: Duration,
+}
+
+impl AddAssign for TempStats {
+    fn add_assign(&mut self, rhs: Self) {
+        self.cols += rhs.cols;
+        self.rows += rhs.rows;
+        self.nodes += rhs.nodes;
+        self.duration += rhs.duration;
+    }
+}
+
+impl TempStats {
+    fn new(matrix: &Matrix, duration: Duration) -> Self {
+        Self {
+            cols: matrix.num_cols(),
+            rows: matrix.num_rows(),
+            nodes: matrix.num_nodes(),
+            duration,
+        }
     }
 }

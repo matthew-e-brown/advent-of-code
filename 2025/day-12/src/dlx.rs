@@ -1,5 +1,20 @@
 #![allow(dead_code)]
 
+//! [TODO]
+//!
+//! So... constructing the entire DLX matrix only takes around 10-17ms on average for `input.txt`. And it only takes up
+//! about 18 MB of RAM total (see comment in indices). So... I honestly don't even mind having each individual region
+//! construct their own matrix to construct their search. This will *vastly* simplify the implementation on basically
+//! all fronts:
+//!
+//! - No longer have to worry about supporting the removal of rows and columns at all.
+//! - Therefore, don't need a "prepared search" or anything like that.
+//!   - We do still want to have a callback, though, to be able to send each step through a channel through to a
+//!     visualizer/renderer thread or something.
+//! - Most of our getters and setters on the matrix can be simplified as well, since the expected lifespan of a single
+//!   Matrix is now much shorter (i.e., we don't expect it to be re-used over and over again with slightly different
+//!   inputs).
+
 mod indices;
 pub mod search;
 #[cfg(test)] mod tests;
