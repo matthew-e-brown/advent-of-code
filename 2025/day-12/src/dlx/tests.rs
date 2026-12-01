@@ -43,7 +43,7 @@ macro_rules! node {
 #[test]
 fn build_simple() {
     let matrix = Matrix::builder()
-        .columns(NewColumn::Required(1).repeat(4))
+        .columns(NewColumn::required().repeat(4))
         .row([0, 2])
         .row([0, 2, 3])
         .row([1])
@@ -78,7 +78,7 @@ fn build_simple() {
 #[test]
 fn solve_simple() {
     let mut matrix = Matrix::builder()
-        .columns(NewColumn::Required(1).repeat(4))
+        .columns(NewColumn::required().repeat(4))
         .row([0, 2])
         .row([0, 2, 3])
         .row([1])
@@ -108,7 +108,7 @@ fn solve_simple() {
 #[test]
 fn solve_wikipedia() {
     let mut matrix = Matrix::builder()
-        .columns(NewColumn::Required(1).repeat(7))
+        .columns(NewColumn::required().repeat(7))
         .row([0, 3, 6])
         .row([0, 3])
         .row([3, 4, 6])
@@ -125,9 +125,9 @@ fn solve_wikipedia() {
 #[test]
 fn solve_notebook() {
     let mut matrix = Matrix::builder()
-        .column(NewColumn::Required(2))
-        .column(NewColumn::Required(1))
-        .columns(NewColumn::Optional(1).repeat(8))
+        .column(NewColumn::required().cover_count(2))
+        .column(NewColumn::required().cover_count(1))
+        .columns(NewColumn::optional().repeat(8))
         .rows([
             &[0, 2, 3],
             &[0, 3, 4],

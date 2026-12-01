@@ -1,11 +1,5 @@
 #![allow(dead_code)]
 
-//! [TODO] I think our next bet is to use that new SearchCallback and bring in a TUI visualizer with CrossTerm or
-//! something. I need to be able to see what's going on.
-//!
-//! [TODO] I would like to maybe bring back the BuildError stuff from the old version of the `dlx` module. No reason not
-//! to, right? It does make the API a little more polished. :D
-
 mod indices;
 pub mod search;
 #[cfg(test)] mod tests;
@@ -63,27 +57,67 @@ struct RowHeader {
     is_chosen: bool,
 }
 
-/// Defines newly added columns pushed onto DLX [`Matrix`].
+/// Specification for a newly added column in a DLX [`Matrix`].
 ///
 /// See [`Matrix::push_column`] and [`Matrix::extend_columns`].
-#[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Hash)]
-pub enum NewColumn {
-    /// This column *must* be covered exactly `n` times before the puzzle is considered solved.
-    Required(usize),
-    /// This column may optionally be covered up to `n` times before its rows are removed from the puzzle.
-    Optional(usize),
+///
+/// Every column has a "cover count" associated with it. This count determines how many times rows containing it may be
+/// selected as part of a solution. Once a column has been covered by `count` rows, the columns and all remaining rows
+/// which contain it are removed from consideration for the rest of the search.
+///
+/// Additionally, each column may be either _required_ or _optional._ This property changes how the column's `count`
+/// affects the overall search:
+///
+/// - A **required** column with count `n` **must** be covered exactly `n` times before its associated problem is
+///   considered solved.
+/// - An **optional** column with count `n` may be covered **at most** `n` times.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct NewColumn {
+    /// The number of times this column may/must be "covered" before it is removed from consideration.
+    pub cover_count: usize,
+
+    /// Whether or not this column represents a required constraint (as opposed to an optional one).
+    pub is_required: bool,
 }
 
-impl Default for NewColumn {
-    /// Denotes a new column which is **required** and has a cover-count of **one*.
-    fn default() -> Self {
-        Self::Required(1)
+#[allow(dead_code)]
+impl NewColumn {
+    /// Create a new required column specification.
+    pub const fn required() -> Self {
+        NewColumn { cover_count: 1, is_required: true }
+    }
+
+    /// Create a new optional column specification.
+    pub const fn optional() -> Self {
+        NewColumn { cover_count: 1, is_required: false }
+    }
+
+    /// Create a new column specification with the same `is_required` flag as this one, but an updated `cover_count`.
+    pub const fn cover_count(self, n: usize) -> Self {
+        NewColumn { cover_count: n, ..self }
+    }
+
+    /// Create a new column specification with the same `cover_count` as this one and its `is_required` flag set to
+    /// `false`.
+    pub const fn to_required(self) -> Self {
+        NewColumn { is_required: true, ..self }
+    }
+
+    /// Create a new column specification with the same `cover_count` as this one and its `is_required` flag set to
+    /// `true`.
+    pub const fn to_optional(self) -> Self {
+        NewColumn { is_required: false, ..self }
+    }
+
+    /// Returns an iterator that repeats this criterion specification multiple times.
+    pub fn repeat(self, n: usize) -> std::iter::RepeatN<Self> {
+        std::iter::repeat_n(self, n)
     }
 }
 
-impl NewColumn {
-    pub fn repeat(self, count: usize) -> std::iter::RepeatN<Self> {
-        std::iter::repeat_n(self, count)
+impl Default for NewColumn {
+    fn default() -> Self {
+        Self::required().cover_count(1)
     }
 }
 
@@ -250,10 +284,7 @@ impl Matrix {
             None => NodeIndex::ROOT,
         };
 
-        let (cover_count, is_required) = match new_column {
-            NewColumn::Required(n) => (n, true),
-            NewColumn::Optional(n) => (n, false),
-        };
+        let NewColumn { cover_count, is_required } = new_column;
 
         self.col_headers.push(ColHeader {
             index: new_col_idx,

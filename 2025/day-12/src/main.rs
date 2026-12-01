@@ -65,12 +65,12 @@ fn main() {
 
         for i in 0..shapes.len() {
             col_labels.push(ColLabel::Present(i));
-            matrix.push_column(NewColumn::Required(1));
+            matrix.push_column(NewColumn::required());
         }
 
         for (x, y) in all_positions(max_width, max_height) {
             col_labels.push(ColLabel::Tile(x, y));
-            matrix.push_column(NewColumn::Optional(1));
+            matrix.push_column(NewColumn::optional());
         }
 
         // Now, for all possible positions of all possible puzzle pieces...
