@@ -1,5 +1,11 @@
 #![allow(dead_code)]
 
+//! [TODO] I think our next bet is to use that new SearchCallback and bring in a TUI visualizer with CrossTerm or
+//! something. I need to be able to see what's going on.
+//!
+//! [TODO] I would like to maybe bring back the BuildError stuff from the old version of the `dlx` module. No reason not
+//! to, right? It does make the API a little more polished. :D
+
 mod indices;
 pub mod search;
 #[cfg(test)] mod tests;

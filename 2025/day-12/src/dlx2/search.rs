@@ -1,10 +1,3 @@
-//! [TODO] Bring over the public-facing part of the builder API (since it's nice for tests, and can now be implemented
-//! as a simple thin API-layer over the regular push/extend methods) then fully replace the old dlx module. We're now
-//! back to where we left off but with a fresh set of eyes.
-//!
-//! [TODO] Then, I think our next bet is to use that new SearchCallback and bring in a TUI visualizer with CrossTerm or
-//! something. I need to be able to see what's going on.
-
 use super::*;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
