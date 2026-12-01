@@ -12,18 +12,24 @@ fn main() {
         *count += 1;
     }
 
-    if ids.len() < 3 {
-        panic!("too few IDs in puzzle input");
-    }
-
-    // Find top 3:
     let mut buckets = ids.into_iter().collect::<Vec<_>>();
     buckets.sort_unstable_by_key(|&(_id, count)| Reverse(count));
 
+    let n = buckets.len();
+    if n < 3 {
+        panic!("too few IDs in puzzle input");
+    }
+
+    // 3 most common:
     let a = buckets[0].0;
     let b = buckets[1].0;
     let c = buckets[2].0;
 
-    let p1_id_product = a * b * c;
-    println!("Product of 3 most common IDs (part 1): {p1_id_product}");
+    // 3 least common:
+    let x = buckets[n - 3].0;
+    let y = buckets[n - 2].0;
+    let z = buckets[n - 1].0;
+
+    println!("Product of 3 most common IDs (part 1): {}", a * b * c);
+    println!("Product of 3 least common IDs (part 2): {}", x * y * z);
 }
