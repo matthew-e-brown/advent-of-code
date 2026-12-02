@@ -21,8 +21,6 @@ fn main() {
     // First, start with a simple preliminary check: what's the total surface area of all required presents? Any region
     // whose area is smaller than that amount won't be able to fit them all, period; so we don't need to do anything
     // fancy.
-    //
-    // Once those regions have been eliminated, we can build our DLX matrix to the maximum size it will need.
     let mut possible_regions = VecDeque::new();
 
     for (i, region) in regions.into_iter().enumerate() {
@@ -113,7 +111,7 @@ fn build_matrix(region: &Region, shapes: &[PresentShape]) -> (Matrix, Vec<RowLab
     // - One optional column, with a cover-count of 1, for each tile in the region.
     let shape_cols = (0..shapes.len()).map(|i| NewColumn::required().cover_count(region.counts()[i]));
     let tile_cols = NewColumn::optional().repeat(region.width() * region.height());
-    let mut matrix = Matrix::builder().columns(shape_cols).columns(tile_cols).finish();
+    let mut matrix = Matrix::new().with_columns(shape_cols).with_columns(tile_cols);
 
     // One row for each position that a shape could be placed on.
     for (i, shape) in shapes.iter().enumerate() {
@@ -124,7 +122,7 @@ fn build_matrix(region: &Region, shapes: &[PresentShape]) -> (Matrix, Vec<RowLab
             let max_y = region.height().saturating_sub(shape.height());
             let max_x = region.width().saturating_sub(shape.width());
             for (x, y) in all_positions(max_x, max_y) {
-                matrix.push_row(shape.points().into_iter().map(|(point_x, point_y)| {
+                matrix.add_row(shape.points().into_iter().map(|(point_x, point_y)| {
                     // - There are `shape.len()` points before the column for tile (0, 0).
                     // - Then, the tiles (x, 0) live at indices (shapes.len() + x);
                     // - Therefore, the tiles (x, y) live at (shapes.len() + x + (region.width() * y)).
@@ -133,11 +131,7 @@ fn build_matrix(region: &Region, shapes: &[PresentShape]) -> (Matrix, Vec<RowLab
                     shapes.len() + tx + (ty * region.width())
                 }));
 
-                row_labels.push(RowLabel {
-                    index: i,
-                    position: (x, y),
-                    transform,
-                });
+                row_labels.push(RowLabel { index: i, position: (x, y), transform });
             }
         }
     }

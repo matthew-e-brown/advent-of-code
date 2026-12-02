@@ -42,13 +42,12 @@ macro_rules! node {
 /// ```
 #[test]
 fn build_simple() {
-    let matrix = Matrix::builder()
-        .columns(NewColumn::required().repeat(4))
-        .row([0, 2])
-        .row([0, 2, 3])
-        .row([1])
-        .row([2, 3])
-        .finish();
+    let matrix = Matrix::new()
+        .with_columns(NewColumn::required().repeat(4))
+        .with_row([0, 2])
+        .with_row([0, 2, 3])
+        .with_row([1])
+        .with_row([2, 3]);
 
     // To ensure valid construction, we manually specify what the nodes should look like:
     #[rustfmt::skip]
@@ -77,13 +76,12 @@ fn build_simple() {
 /// Solves the "simple" example from above.
 #[test]
 fn solve_simple() {
-    let mut matrix = Matrix::builder()
-        .columns(NewColumn::required().repeat(4))
-        .row([0, 2])
-        .row([0, 2, 3])
-        .row([1])
-        .row([2, 3])
-        .finish();
+    let mut matrix = Matrix::new()
+        .with_columns(NewColumn::required().repeat(4))
+        .with_row([0, 2])
+        .with_row([0, 2, 3])
+        .with_row([1])
+        .with_row([2, 3]);
 
     let solution = matrix.search().execute();
     println!("Solution: {solution:?}");
@@ -107,15 +105,14 @@ fn solve_simple() {
 /// ```
 #[test]
 fn solve_wikipedia() {
-    let mut matrix = Matrix::builder()
-        .columns(NewColumn::required().repeat(7))
-        .row([0, 3, 6])
-        .row([0, 3])
-        .row([3, 4, 6])
-        .row([2, 4, 5])
-        .row([1, 2, 5])
-        .row([1, 6])
-        .finish();
+    let mut matrix = Matrix::new()
+        .with_columns(NewColumn::required().repeat(7))
+        .with_row([0, 3, 6])
+        .with_row([0, 3])
+        .with_row([3, 4, 6])
+        .with_row([2, 4, 5])
+        .with_row([1, 2, 5])
+        .with_row([1, 6]);
 
     let solution = matrix.search().execute();
     println!("Solution: {solution:?}");
@@ -124,11 +121,11 @@ fn solve_wikipedia() {
 /// Solves an example from my notebook.
 #[test]
 fn solve_notebook() {
-    let mut matrix = Matrix::builder()
-        .column(NewColumn::required().cover_count(2))
-        .column(NewColumn::required().cover_count(1))
-        .columns(NewColumn::optional().repeat(8))
-        .rows([
+    let mut matrix = Matrix::new()
+        .with_column(NewColumn::required().cover_count(2))
+        .with_column(NewColumn::required().cover_count(1))
+        .with_columns(NewColumn::optional().repeat(8))
+        .with_rows([
             &[0, 2, 3],
             &[0, 3, 4],
             &[0, 4, 5],
@@ -138,8 +135,7 @@ fn solve_notebook() {
             &[1, 3, 6, 7],
             &[1, 4, 7, 8],
             &[1, 5, 8, 9],
-        ] as [&[usize]; _])
-        .finish();
+        ] as [&[usize]; _]);
 
     let solution = matrix.search().execute();
     println!("Solution: {solution:?}");

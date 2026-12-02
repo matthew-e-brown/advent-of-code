@@ -25,6 +25,7 @@ use std::range::Range;
 use self::indices::*;
 use self::search::Search;
 
+/// A sparse matrix that implements a custom variant of Donald Knuth's _Algorithm X_ using _Dancing Links_.
 #[derive(Debug, Clone)]
 pub struct Matrix {
     nodes: Vec<Node>,
@@ -72,9 +73,39 @@ struct RowHeader {
     is_chosen: bool,
 }
 
+impl ColHeader {
+    /// Checks if the column is empty.
+    fn is_empty(&self) -> bool {
+        self.num_nodes == 0
+    }
+}
+
+impl RowHeader {
+    /// Checks if the row is empty.
+    fn is_empty(&self) -> bool {
+        self.num_nodes == 0
+    }
+
+    /// Marks this row as being "chosen" in the current solution.
+    ///
+    /// In debug mode, this method asserts that the row is not already chosen.
+    fn choose(&mut self) {
+        debug_assert!(!self.is_chosen);
+        self.is_chosen = true;
+    }
+
+    /// Un-marks this row as being "chosen" in the current solution.
+    ///
+    /// In debug mode, this method asserts that this row is currently marked as chosen.
+    fn unchoose(&mut self) {
+        debug_assert!(self.is_chosen);
+        self.is_chosen = false;
+    }
+}
+
 /// Specification for a newly added column in a DLX [`Matrix`].
 ///
-/// See [`Matrix::push_column`] and [`Matrix::extend_columns`].
+/// See [`Matrix::add_column()`] and [`Matrix::add_columns()`].
 ///
 /// Every column has a "cover count" associated with it. This count determines how many times rows containing it may be
 /// selected as part of a solution. Once a column has been covered by `count` rows, the columns and all remaining rows
@@ -90,12 +121,10 @@ struct RowHeader {
 pub struct NewColumn {
     /// The number of times this column may/must be "covered" before it is removed from consideration.
     pub cover_count: usize,
-
     /// Whether or not this column represents a required constraint (as opposed to an optional one).
     pub is_required: bool,
 }
 
-#[allow(dead_code)]
 impl NewColumn {
     /// Create a new required column specification.
     pub const fn required() -> Self {
@@ -136,44 +165,53 @@ impl Default for NewColumn {
     }
 }
 
-impl RowHeader {
-    fn is_empty(&self) -> bool {
-        self.num_nodes == 0
-    }
+/// A trait for items that describe new rows being added into a DLX [`Matrix`].
+///
+/// This trait is automatically implemented for any iterator over `usize` or `&usize` (or anything else that implements
+/// [`Borrow<usize>`]).
+pub trait NewRow {
+    /// Returns an iterator of the columns (represented by their indices) this row's nodes should be placed into.
+    fn columns(self) -> impl Iterator<Item = usize>;
+}
 
-    fn choose(&mut self) {
-        debug_assert!(!self.is_chosen);
-        self.is_chosen = true;
-    }
-
-    fn unchoose(&mut self) {
-        debug_assert!(self.is_chosen);
-        self.is_chosen = false;
+impl<I, T> NewRow for I
+where
+    I: IntoIterator<Item = T>,
+    T: Borrow<usize>,
+{
+    fn columns(self) -> impl Iterator<Item = usize> {
+        self.into_iter().map(|x| *x.borrow())
     }
 }
 
-impl ColHeader {
-    fn is_empty(&self) -> bool {
-        self.num_nodes == 0
+// -------------------------------------------------------------------------------------------------
+// MARK: Matrix impl
+// -------------------------------------------------------------------------------------------------
+
+#[inline]
+fn est_size_hint<I: Iterator>(iter: &I) -> usize {
+    match iter.size_hint() {
+        (_, Some(max)) => max,
+        (min, None) => min,
     }
 }
 
 impl Matrix {
     /// Creates a new DLX [`Matrix`].
     pub fn new() -> Matrix {
-        Matrix::with_capacities(None, None, None)
+        Matrix::new_with_caps(0, 0, 0)
     }
 
     /// Creates a new DLX [`Matrix`] with preallocated capacity for the given amount of columns, rows, and nodes.
     ///
     /// Node that `node_cap` does not include the space required for the columns' internal "header" nodes nor the
     /// internal root node.
-    pub fn with_capacities(col_cap: Option<usize>, row_cap: Option<usize>, node_cap: Option<usize>) -> Matrix {
-        let col_headers = col_cap.map(Vec::with_capacity).unwrap_or_default();
-        let row_headers = row_cap.map(Vec::with_capacity).unwrap_or_default();
+    pub fn new_with_caps(col_cap: usize, row_cap: usize, node_cap: usize) -> Matrix {
+        let col_headers = Vec::with_capacity(col_cap);
+        let row_headers = Vec::with_capacity(row_cap);
 
         // For nodes, we want the provided `node_cap` to include the space required for the columns.
-        let node_cap = node_cap.unwrap_or(0) + col_cap.unwrap_or(0) + 1;
+        let node_cap = node_cap + col_cap + 1;
         let mut nodes = Vec::with_capacity(node_cap);
 
         nodes.push(Node {
@@ -186,11 +224,6 @@ impl Matrix {
         });
 
         Matrix { nodes, col_headers, row_headers }
-    }
-
-    /// Creates a new [`MatrixBuilder`].
-    pub fn builder() -> MatrixBuilder {
-        MatrixBuilder::new()
     }
 
     /// Returns the number of columns in this DLX [`Matrix`].
@@ -222,6 +255,10 @@ impl Matrix {
     pub fn search(&mut self) -> Search<'_> {
         Search::new(self)
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // MARK: Internal getters
+    // ---------------------------------------------------------------------------------------------
 
     fn root(&self) -> &Node {
         &self.nodes[0]
@@ -271,27 +308,68 @@ impl Matrix {
         &mut self.row_headers[i.to_usize()]
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // MARK: Construction
+    // ---------------------------------------------------------------------------------------------
+
     /// Fills the list of column headers (with [`NewColumn::default`]) until the given index is within range.
-    fn pad_col_headers_to(&mut self, index: ColIndex) {
+    fn pad_columns_to(&mut self, index: ColIndex) {
         let index = index.to_usize();
         if index >= self.col_headers.len() {
             // e.g., we have 5, asked for index 10: [0 1 2 3 4, 5 6 7 8 9 10]; need 6.
             let needed = index - self.col_headers.len() + 1;
-            self.extend_columns(std::iter::repeat_n(NewColumn::default(), needed));
+            self.add_columns(std::iter::repeat_n(NewColumn::default(), needed));
         }
     }
 
     /// Fills the list of row headers (with empty rows) until the given index is within range.
-    fn pad_row_headers_to(&mut self, index: RowIndex) {
+    fn pad_rows_to(&mut self, index: RowIndex) {
         let index = index.to_usize();
         if index >= self.row_headers.len() {
             let needed = index - self.row_headers.len() + 1;
-            self.extend_rows(std::iter::repeat_n::<[usize; 0]>([], needed));
+            self.add_rows(std::iter::repeat_n::<[usize; 0]>([], needed));
         }
     }
 
-    /// Pushes a new column header into this matrix and returns its index.
-    pub fn push_column(&mut self, new_column: NewColumn) -> usize {
+    /// Builder-style version of [`Matrix::add_column()`]. See that method's docs for more info.
+    #[must_use = "method consumes `self`; assign or chain the returned value"]
+    pub fn with_column(mut self, new_column: NewColumn) -> Self {
+        self.add_column(new_column);
+        self
+    }
+
+    /// Builder-style version of [`Matrix::add_columns()`]. See that method's docs for more info.
+    #[must_use = "method consumes `self`; assign or chain the returned value"]
+    pub fn with_columns(mut self, new_columns: impl IntoIterator<Item = NewColumn>) -> Self {
+        self.add_columns(new_columns);
+        self
+    }
+
+    /// Builder-style version of [`Matrix::add_row()`]. See that method's docs for more info.
+    #[must_use = "method consumes `self`; assign or chain the returned value"]
+    pub fn with_row<R: NewRow>(mut self, new_row: R) -> Self {
+        self.add_row(new_row);
+        self
+    }
+
+    /// Builder-style version of [`Matrix::add_rows()`]. See that method's docs for more info.
+    #[must_use = "method consumes `self`; assign or chain the returned value"]
+    pub fn with_rows<R: NewRow>(mut self, new_rows: impl IntoIterator<Item = R>) -> Self {
+        self.add_rows(new_rows);
+        self
+    }
+
+    /// Builder-style version of [`Matrix::insert_node()`]. See that method's docs for more info.
+    #[must_use = "method consumes `self`; assign or chain the returned value"]
+    pub fn with_node(mut self, row: usize, col: usize) -> Self {
+        self.insert_node(row, col);
+        self
+    }
+
+    /// Adds a new column header to this matrix.
+    ///
+    /// The index of the new column is returned.
+    pub fn add_column(&mut self, new_column: NewColumn) -> usize {
         let new_col_idx = ColIndex::from_usize(self.col_headers.len());
         let new_node_idx = NodeIndex::from_usize(self.nodes.len());
         let left_node_idx = match self.col_headers.last() {
@@ -338,7 +416,29 @@ impl Matrix {
         new_col_idx.to_usize()
     }
 
-    pub fn push_row<R: NewRow>(&mut self, new_row: R) -> usize {
+    /// Adds multiple new column headers to this matrix.
+    ///
+    /// The indices of the new columns are returned as a [`Range`].
+    pub fn add_columns(&mut self, new_columns: impl IntoIterator<Item = NewColumn>) -> Range<usize> {
+        let columns = new_columns.into_iter();
+        let est_len = est_size_hint(&columns);
+
+        let start = self.col_headers.len();
+
+        self.col_headers.reserve(est_len);
+        self.nodes.reserve(est_len);
+        for column in columns {
+            self.add_column(column);
+        }
+
+        let end = self.col_headers.len();
+        Range { start, end }
+    }
+
+    /// Adds a new row to this matrix.
+    ///
+    /// The index of the new row is returned.
+    pub fn add_row<R: NewRow>(&mut self, new_row: R) -> usize {
         let indices = new_row.columns();
         let row_idx = RowIndex::from_usize(self.row_headers.len());
 
@@ -355,7 +455,7 @@ impl Matrix {
             // If the column we're trying to push into doesn't exist, extend our list of columns until it does. This
             // means the user doesn't need to push all their column headers upfront, they can just push rows until
             // they're done.
-            self.pad_col_headers_to(col_idx);
+            self.pad_columns_to(col_idx);
 
             let col_head_node = self.col_header(col_idx).node;
             let prev_in_col = self.node(col_head_node).up;
@@ -401,23 +501,10 @@ impl Matrix {
         row_idx.to_usize()
     }
 
-    pub fn extend_columns(&mut self, new_columns: impl IntoIterator<Item = NewColumn>) -> Range<usize> {
-        let columns = new_columns.into_iter();
-        let est_len = est_size_hint(&columns);
-
-        let start = self.col_headers.len();
-
-        self.col_headers.reserve(est_len);
-        self.nodes.reserve(est_len);
-        for column in columns {
-            self.push_column(column);
-        }
-
-        let end = self.col_headers.len();
-        Range { start, end }
-    }
-
-    pub fn extend_rows<R: NewRow>(&mut self, new_rows: impl IntoIterator<Item = R>) -> Range<usize> {
+    /// Adds multiple new rows to this matrix.
+    ///
+    /// The indices of the new rows are returned as a [`Range`].
+    pub fn add_rows<R: NewRow>(&mut self, new_rows: impl IntoIterator<Item = R>) -> Range<usize> {
         let mut rows = new_rows.into_iter();
         let est_row_count = est_size_hint(&rows);
 
@@ -434,7 +521,7 @@ impl Matrix {
             Some(row) => {
                 let indices = row.columns();
                 let size = est_size_hint(&indices);
-                self.push_row(indices);
+                self.add_row(indices);
                 size
             },
         };
@@ -442,7 +529,7 @@ impl Matrix {
         let est_node_count = est_row_size * est_row_count.saturating_sub(1);
         self.nodes.reserve(est_node_count);
         for row in rows {
-            self.push_row(row);
+            self.add_row(row);
         }
 
         let end = self.row_headers.len();
@@ -508,7 +595,7 @@ impl Matrix {
     ///
     /// This method is O(n) in the number of rows/columns in the matrix (whichever is smaller), as it must scan one of
     /// the linked-lists in the lattice to find the given node.
-    pub fn has_node(&self, row: usize, col: usize) -> bool {
+    pub fn contains_node(&self, row: usize, col: usize) -> bool {
         if row >= self.num_rows() || col >= self.num_cols() {
             return false;
         }
@@ -534,8 +621,8 @@ impl Matrix {
     pub fn insert_node(&mut self, row: usize, col: usize) -> bool {
         let row = RowIndex::from_usize(row);
         let col = ColIndex::from_usize(col);
-        self.pad_col_headers_to(col);
-        self.pad_row_headers_to(row);
+        self.pad_columns_to(col);
+        self.pad_rows_to(row);
 
         let new_node_idx = NodeIndex::from_usize(self.nodes.len());
 
@@ -583,308 +670,5 @@ impl Matrix {
 
         // Node was added.
         true
-    }
-}
-
-#[inline]
-fn est_size_hint<I: Iterator>(iter: &I) -> usize {
-    match iter.size_hint() {
-        (_, Some(max)) => max,
-        (min, None) => min,
-    }
-}
-
-/// A trait for items that describe new rows being added into a DLX [`Matrix`].
-///
-/// This trait is automatically implemented for any iterator over `usize` or `&usize` (or anything else that implements
-/// [`Borrow<usize>`]).
-pub trait NewRow {
-    /// Returns an iterator of the columns (represented by their indices) this row's nodes should be placed into.
-    fn columns(self) -> impl Iterator<Item = usize>;
-}
-
-impl<I, T> NewRow for I
-where
-    I: IntoIterator<Item = T>,
-    T: Borrow<usize>,
-{
-    fn columns(self) -> impl Iterator<Item = usize> {
-        self.into_iter().map(|x| *x.borrow())
-    }
-}
-
-// -------------------------------------------------------------------------------------------------
-// MARK: Builder
-// -------------------------------------------------------------------------------------------------
-
-/// A builder API for constructing a DLX [`Matrix`].
-pub struct MatrixBuilder {
-    matrix: Matrix,
-}
-
-impl MatrixBuilder {
-    /// Creates a new [`MatrixBuilder`].
-    pub fn new() -> Self {
-        Self { matrix: Matrix::new() }
-    }
-
-    /// Creates a new [`MatrixBuilder`] enough preallocated capacity to hold the given number of columns, rows, and
-    /// internal nodes.
-    pub fn with_capacities(col_cap: Option<usize>, row_cap: Option<usize>, node_cap: Option<usize>) -> MatrixBuilder {
-        Self {
-            matrix: Matrix::with_capacities(col_cap, row_cap, node_cap),
-        }
-    }
-
-    pub fn column(mut self, new_column: NewColumn) -> Self {
-        self.matrix.push_column(new_column);
-        self
-    }
-
-    pub fn columns(mut self, new_columns: impl IntoIterator<Item = NewColumn>) -> Self {
-        self.matrix.extend_columns(new_columns);
-        self
-    }
-
-    pub fn row<R: NewRow>(mut self, new_row: R) -> Self {
-        self.matrix.push_row(new_row);
-        self
-    }
-
-    pub fn rows<R: NewRow>(mut self, new_rows: impl IntoIterator<Item = R>) -> Self {
-        self.matrix.extend_rows(new_rows);
-        self
-    }
-
-    pub fn column_set_required(mut self, index: usize, required: bool) -> Self {
-        self.matrix.column_mut(index).set_required(required);
-        self
-    }
-
-    pub fn column_set_column_cover(mut self, index: usize, count: usize) -> Self {
-        self.matrix.column_mut(index).set_cover_count(count);
-        self
-    }
-
-    pub fn finish(self) -> Matrix {
-        self.matrix
-    }
-}
-
-// -------------------------------------------------------------------------------------------------
-// MARK: Ref types
-// -------------------------------------------------------------------------------------------------
-
-/// A reference to a specific column in a DLX [`Matrix`].
-#[derive(Clone, Copy)]
-pub struct Column<'a> {
-    matrix: &'a Matrix,
-    index: ColIndex,
-}
-
-/// A mutable reference to a specific column in a DLX [`Matrix`].
-pub struct ColumnMut<'a> {
-    matrix: &'a mut Matrix,
-    index: ColIndex,
-}
-
-/// A reference to a specific row in a DLX [`Matrix`].
-#[derive(Clone, Copy)]
-pub struct Row<'a> {
-    matrix: &'a Matrix,
-    index: RowIndex,
-}
-
-/// A mutable reference to a specific row in a DLX [`Matrix`].
-pub struct RowMut<'a> {
-    matrix: &'a mut Matrix,
-    index: RowIndex,
-}
-
-impl Matrix {
-    pub fn column(&self, index: usize) -> Column<'_> {
-        if index < self.num_cols() {
-            Column {
-                matrix: self,
-                index: ColIndex::from_usize(index),
-            }
-        } else {
-            panic!("column index out of range");
-        }
-    }
-
-    pub fn column_mut(&mut self, index: usize) -> ColumnMut<'_> {
-        if index < self.num_cols() {
-            ColumnMut {
-                matrix: self,
-                index: ColIndex::from_usize(index),
-            }
-        } else {
-            panic!("column index out of range");
-        }
-    }
-
-    pub fn row(&self, index: usize) -> Row<'_> {
-        if index < self.num_rows() {
-            Row {
-                matrix: self,
-                index: RowIndex::from_usize(index),
-            }
-        } else {
-            panic!("row index out of range");
-        }
-    }
-
-    pub fn row_mut(&mut self, index: usize) -> RowMut<'_> {
-        if index < self.num_rows() {
-            RowMut {
-                matrix: self,
-                index: RowIndex::from_usize(index),
-            }
-        } else {
-            panic!("row index out of range");
-        }
-    }
-}
-
-impl<'a> From<ColumnMut<'a>> for Column<'a> {
-    fn from(ColumnMut { matrix, index }: ColumnMut<'a>) -> Self {
-        Column { matrix, index }
-    }
-}
-
-impl<'a> From<RowMut<'a>> for Row<'a> {
-    fn from(RowMut { matrix, index }: RowMut<'a>) -> Self {
-        Row { matrix, index }
-    }
-}
-
-impl<'a> Column<'a> {
-    fn header(&self) -> &ColHeader {
-        self.matrix.col_header(self.index)
-    }
-
-    pub fn index(&self) -> usize {
-        self.index.to_usize()
-    }
-
-    pub fn num_nodes(&self) -> usize {
-        self.header().num_nodes
-    }
-
-    pub fn cover_count(&self) -> usize {
-        self.header().cover_count
-    }
-
-    pub fn is_required(&self) -> bool {
-        self.header().is_required
-    }
-
-    pub fn includes_row(&self, row: usize) -> bool {
-        self.matrix
-            .find_col_node(self.index, |i| self.matrix.node(i).row.to_usize() == row)
-            .is_some()
-    }
-}
-
-impl<'a> ColumnMut<'a> {
-    fn header(&self) -> &ColHeader {
-        self.matrix.col_header(self.index)
-    }
-
-    fn header_mut(&mut self) -> &mut ColHeader {
-        self.matrix.col_header_mut(self.index)
-    }
-
-    pub fn to_ref(self) -> Column<'a> {
-        self.into()
-    }
-
-    pub fn index(&self) -> usize {
-        self.index.to_usize()
-    }
-
-    pub fn num_nodes(&self) -> usize {
-        self.header().num_nodes
-    }
-
-    pub fn cover_count(&self) -> usize {
-        self.header().cover_count
-    }
-
-    pub fn is_required(&self) -> bool {
-        self.header().is_required
-    }
-
-    pub fn includes_row(&self, row: usize) -> bool {
-        self.matrix
-            .find_col_node(self.index, |i| self.matrix.node(i).row.to_usize() == row)
-            .is_some()
-    }
-
-    pub fn set_cover_count(&mut self, count: usize) -> &mut Self {
-        self.header_mut().cover_count = count;
-        self
-    }
-
-    pub fn set_required(&mut self, required: bool) -> &mut Self {
-        self.header_mut().is_required = required;
-        self
-    }
-
-    pub fn insert_node(&mut self, row_index: usize) -> bool {
-        self.matrix.insert_node(row_index, self.index.to_usize())
-    }
-}
-
-impl<'a> Row<'a> {
-    fn header(&self) -> &RowHeader {
-        self.matrix.row_header(self.index)
-    }
-
-    pub fn index(&self) -> usize {
-        self.index.to_usize()
-    }
-
-    pub fn num_nodes(&self) -> usize {
-        self.header().num_nodes
-    }
-
-    pub fn is_chosen(&self) -> bool {
-        self.header().is_chosen
-    }
-
-    pub fn includes_column(&self, col: usize) -> bool {
-        self.matrix
-            .find_row_node(self.index, |i| self.matrix.node(i).col.to_usize() == col)
-            .is_some()
-    }
-}
-
-impl<'a> RowMut<'a> {
-    fn header(&self) -> &RowHeader {
-        self.matrix.row_header(self.index)
-    }
-
-    pub fn index(&self) -> usize {
-        self.index.to_usize()
-    }
-
-    pub fn num_nodes(&self) -> usize {
-        self.header().num_nodes
-    }
-
-    pub fn is_chosen(&self) -> bool {
-        self.header().is_chosen
-    }
-
-    pub fn includes_column(&self, col: usize) -> bool {
-        self.matrix
-            .find_row_node(self.index, |i| self.matrix.node(i).col.to_usize() == col)
-            .is_some()
-    }
-
-    pub fn insert_node(&mut self, col_index: usize) -> bool {
-        self.matrix.insert_node(self.index.to_usize(), col_index)
     }
 }
