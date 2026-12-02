@@ -83,7 +83,7 @@ fn solve_simple() {
         .with_row([1])
         .with_row([2, 3]);
 
-    let solution = matrix.search().execute();
+    let solution = matrix.search();
     println!("Solution: {solution:?}");
 }
 
@@ -114,7 +114,7 @@ fn solve_wikipedia() {
         .with_row([1, 2, 5])
         .with_row([1, 6]);
 
-    let solution = matrix.search().execute();
+    let solution = matrix.search();
     println!("Solution: {solution:?}");
 }
 
@@ -137,6 +137,6 @@ fn solve_notebook() {
             &[1, 5, 8, 9],
         ] as [&[usize]; _]);
 
-    let solution = matrix.search().execute();
+    let solution = matrix.search();
     println!("Solution: {solution:?}");
 }

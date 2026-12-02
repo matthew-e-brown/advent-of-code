@@ -109,9 +109,14 @@ fn build_matrix(region: &Region, shapes: &[PresentShape]) -> (Matrix, Vec<RowLab
     // We have:
     // - One required column for each of the present shapes, each with a cover-count from that specific region.
     // - One optional column, with a cover-count of 1, for each tile in the region.
+    let num_cols = shapes.len() + region.width() * region.height();
+
     let shape_cols = (0..shapes.len()).map(|i| NewColumn::required().cover_count(region.counts()[i]));
     let tile_cols = NewColumn::optional().repeat(region.width() * region.height());
-    let mut matrix = Matrix::new().with_columns(shape_cols).with_columns(tile_cols);
+
+    let mut matrix = Matrix::new_with_caps(num_cols, 0, 0)
+        .with_columns(shape_cols)
+        .with_columns(tile_cols);
 
     // One row for each position that a shape could be placed on.
     for (i, shape) in shapes.iter().enumerate() {

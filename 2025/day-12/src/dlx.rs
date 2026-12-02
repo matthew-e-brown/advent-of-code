@@ -1,29 +1,12 @@
 #![allow(dead_code)]
 
-//! [TODO]
-//!
-//! So... constructing the entire DLX matrix only takes around 10-17ms on average for `input.txt`. And it only takes up
-//! about 18 MB of RAM total (see comment in indices). So... I honestly don't even mind having each individual region
-//! construct their own matrix to construct their search. This will *vastly* simplify the implementation on basically
-//! all fronts:
-//!
-//! - No longer have to worry about supporting the removal of rows and columns at all.
-//! - Therefore, don't need a "prepared search" or anything like that.
-//!   - We do still want to have a callback, though, to be able to send each step through a channel through to a
-//!     visualizer/renderer thread or something.
-//! - Most of our getters and setters on the matrix can be simplified as well, since the expected lifespan of a single
-//!   Matrix is now much shorter (i.e., we don't expect it to be re-used over and over again with slightly different
-//!   inputs).
-
 mod indices;
-pub mod search;
 #[cfg(test)] mod tests;
 
 use std::borrow::Borrow;
 use std::range::Range;
 
 use self::indices::*;
-use self::search::Search;
 
 /// A sparse matrix that implements a custom variant of Donald Knuth's _Algorithm X_ using _Dancing Links_.
 #[derive(Debug, Clone)]
@@ -251,11 +234,6 @@ impl Matrix {
         self.row_headers.shrink_to_fit();
     }
 
-    /// Starts a new [`Search`] of this matrix. Use [`Search::execute()`] to run the search.
-    pub fn search(&mut self) -> Search<'_> {
-        Search::new(self)
-    }
-
     // ---------------------------------------------------------------------------------------------
     // MARK: Internal getters
     // ---------------------------------------------------------------------------------------------
@@ -366,6 +344,8 @@ impl Matrix {
         self
     }
 
+    // MARK: Add columns
+
     /// Adds a new column header to this matrix.
     ///
     /// The index of the new column is returned.
@@ -434,6 +414,8 @@ impl Matrix {
         let end = self.col_headers.len();
         Range { start, end }
     }
+
+    // MARK: Add rows
 
     /// Adds a new row to this matrix.
     ///
@@ -536,6 +518,68 @@ impl Matrix {
         Range { start, end }
     }
 
+    // MARK: Add node
+
+    /// Adds a new node at the given `(row, col)` intersection.
+    ///
+    /// Returns `false` if the node already existed,
+    ///
+    /// This method is O(n) in the number of rows and columns, as it must scan the linked-lattice of nodes to find the
+    /// right position.
+    pub fn insert_node(&mut self, row: usize, col: usize) -> bool {
+        let row = RowIndex::from_usize(row);
+        let col = ColIndex::from_usize(col);
+        self.pad_columns_to(col);
+        self.pad_rows_to(row);
+
+        let new_node_idx = NodeIndex::from_usize(self.nodes.len());
+
+        // Scan down column until we find the first node with `row_idx` > goal; also scan across the row until we find
+        // the first node with `col_idx` > goal. We can do that easily since we have actual row headers in our impl.
+        let goal_below = self.find_col_node(col, |i| self.node(i).row > row);
+        let goal_right = self.find_row_node(row, |i| self.node(i).col > col);
+
+        let (up, down) = match goal_below {
+            Some(below) => (self.node(below).up, below),
+            None => (self.col_header(col).node, self.col_header(col).node),
+        };
+
+        let (left, right) = match goal_right {
+            Some(right) => (self.node(right).left, right),
+            None => (new_node_idx, new_node_idx),
+        };
+
+        // Quick check: we just scanned down until we hit a node beyond our goal, then derived `up` by stepping back by
+        // one; so, if `up.row == row` then that means there's already a node in the desired place. The same goes for
+        // checking `left.col == col`. In theory, both checks should always match.
+        let up_check = self.node(up).row == row;
+        let left_check = self.node(left).col == col;
+        debug_assert_eq!(up_check, left_check);
+        if up_check || left_check {
+            // Node was already present.
+            return false;
+        }
+
+        // Otherwise, we can push :)
+        self.nodes.push(Node { row, col, up, down, left, right });
+        self.col_header_mut(col).num_nodes += 1;
+        self.row_header_mut(row).num_nodes += 1;
+
+        // Then adjust all the other pointers to point to this new node.
+        self.node_mut(up).down = new_node_idx;
+        self.node_mut(down).up = new_node_idx;
+        self.node_mut(left).right = new_node_idx;
+        self.node_mut(right).left = new_node_idx;
+
+        // If there was nothing else in the row yet, the row header needs to now point at this node.
+        if goal_right.is_none() {
+            self.row_header_mut(row).node1 = new_node_idx;
+        }
+
+        // Node was added.
+        true
+    }
+
     /// Finds the index of the first node in `col` for which `pred` returns true.
     ///
     /// Returns `None` if the column is empty or if `pred` does not return true.
@@ -611,64 +655,226 @@ impl Matrix {
             self.find_col_node(col, |i| self.node(i).row == row).is_some()
         }
     }
+}
 
-    /// Adds a new node at the given `(row, col)` intersection.
-    ///
-    /// Returns `false` if the node already existed,
-    ///
-    /// This method is O(n) in the number of rows and columns, as it must scan the linked-lattice of nodes to find the
-    /// right position.
-    pub fn insert_node(&mut self, row: usize, col: usize) -> bool {
-        let row = RowIndex::from_usize(row);
-        let col = ColIndex::from_usize(col);
-        self.pad_columns_to(col);
-        self.pad_rows_to(row);
+// -------------------------------------------------------------------------------------------------
+// MARK: Search impl
+// -------------------------------------------------------------------------------------------------
 
-        let new_node_idx = NodeIndex::from_usize(self.nodes.len());
+// [TODO] real doc comments
+pub trait SearchState {
+    fn on_col_select(&mut self, col: usize);
+    fn on_row_select(&mut self, row: usize);
+    fn on_col_deselect(&mut self, col: usize);
+    fn on_row_deselect(&mut self, row: usize);
+}
 
-        // Scan down column until we find the first node with `row_idx` > goal; also scan across the row until we find
-        // the first node with `col_idx` > goal. We can do that easily since we have actual row headers in our impl.
-        let goal_below = self.find_col_node(col, |i| self.node(i).row > row);
-        let goal_right = self.find_row_node(row, |i| self.node(i).col > col);
+impl SearchState for () {
+    fn on_col_select(&mut self, _col: usize) {}
+    fn on_row_select(&mut self, _row: usize) {}
+    fn on_col_deselect(&mut self, _col: usize) {}
+    fn on_row_deselect(&mut self, _row: usize) {}
+}
 
-        let (up, down) = match goal_below {
-            Some(below) => (self.node(below).up, below),
-            None => (self.col_header(col).node, self.col_header(col).node),
+enum PickResult {
+    Next(ColIndex),
+    SearchSuccess,
+    SearchFailure,
+}
+
+impl Matrix {
+    /// Removes the given node from its row by modifying its left/right siblings to point to one another.
+    fn remove_left_right(&mut self, index: NodeIndex) {
+        let &Node { left, right, .. } = self.node(index);
+        self.node_mut(right).left = left;
+        self.node_mut(left).right = right;
+    }
+
+    /// Removes the given node from its column by modifying its up/down siblings to point to one another.
+    fn remove_up_down(&mut self, index: NodeIndex) {
+        let &Node { up, down, .. } = self.node(index);
+        self.node_mut(down).up = up;
+        self.node_mut(up).down = down;
+    }
+
+    /// Restores the given node to its row list by modifying its left/right siblings to once again point to it.
+    fn restore_left_right(&mut self, index: NodeIndex) {
+        let &Node { left, right, .. } = self.node(index);
+        self.node_mut(right).left = index;
+        self.node_mut(left).right = index;
+    }
+
+    /// Restores the given node to its column list by modifying its up/down siblings to once again point to it.
+    fn restore_up_down(&mut self, index: NodeIndex) {
+        let &Node { up, down, .. } = self.node(index);
+        self.node_mut(down).up = index;
+        self.node_mut(up).down = index;
+    }
+
+    /// Searches this matrix for a solution to its column constraints.
+    pub fn search(&mut self) -> Option<Vec<usize>> {
+        self.search_with(&mut ())
+    }
+
+    /// Executes a "stateful" search on this matrix. See [`SearchState`] for more information.
+    pub fn search_with<S: SearchState>(&mut self, state: &mut S) -> Option<Vec<usize>> {
+        let mut solution = Vec::new();
+        if self.do_search_recursive(&mut solution, state) {
+            Some(solution)
+        } else {
+            None
+        }
+    }
+
+    fn do_search_recursive<S: SearchState>(&mut self, solution: &mut Vec<usize>, state: &mut S) -> bool {
+        // 1. Find the next column we wish to attempt to cover.
+        let col: ColIndex = match self.pick_next_column() {
+            PickResult::Next(col) => col,
+            PickResult::SearchSuccess => return true,
+            PickResult::SearchFailure => return false,
         };
 
-        let (left, right) = match goal_right {
-            Some(right) => (self.node(right).left, right),
-            None => (new_node_idx, new_node_idx),
-        };
+        state.on_col_select(col.to_usize());
 
-        // Quick check: we just scanned down until we hit a node beyond our goal, then derived `up` by stepping back by
-        // one; so, if `up.row == row` then that means there's already a node in the desired place. The same goes for
-        // checking `left.col == col`. In theory, both checks should always match.
-        let up_check = self.node(up).row == row;
-        let left_check = self.node(left).col == col;
-        debug_assert_eq!(up_check, left_check);
-        if up_check || left_check {
-            // Node was already present.
-            return false;
+        // 2. Start picking rows for this column.
+        let col_head_idx: NodeIndex = self.col_header(col).node;
+        let mut r = self.node(col_head_idx).down;
+        while r != col_head_idx {
+            let row_idx = self.node(r).row.to_usize();
+            solution.push(row_idx);
+            state.on_row_select(row_idx);
+
+            // 3. Remove this row from all its columns. They can no longer see the row. This includes the column we
+            //    started in.
+            self.remove_row(r);
+
+            // 4. Now that we've removed our chosen row, see if there's a solution:
+            let solution_found = self.do_search_recursive(solution, state);
+
+            // 5. Now re-add this row to the matrix for the next iteration (even if we found a solution, since the
+            //    matrix itself should be re-usable over multiple searches).
+            self.restore_row(r);
+
+            if solution_found {
+                return true;
+            }
+
+            // Try the next row:
+            state.on_row_deselect(row_idx);
+            solution.pop();
+            r = self.node(r).down;
         }
 
-        // Otherwise, we can push :)
-        self.nodes.push(Node { row, col, up, down, left, right });
-        self.col_header_mut(col).num_nodes += 1;
-        self.row_header_mut(row).num_nodes += 1;
+        state.on_col_deselect(col.to_usize());
+        false
+    }
 
-        // Then adjust all the other pointers to point to this new node.
-        self.node_mut(up).down = new_node_idx;
-        self.node_mut(down).up = new_node_idx;
-        self.node_mut(left).right = new_node_idx;
-        self.node_mut(right).left = new_node_idx;
+    fn pick_next_column(&self) -> PickResult {
+        // Look for the column with the smallest branching factor.
+        let mut min = None;
+        let mut idx = self.root().right;
 
-        // If there was nothing else in the row yet, the row header needs to now point at this node.
-        if goal_right.is_none() {
-            self.row_header_mut(row).node1 = new_node_idx;
+        while idx != NodeIndex::ROOT {
+            let col_index = self.node(idx).col;
+            let col_header = self.col_header(col_index);
+
+            // If there are any columns that need to be covered some `n` more times, but which do not actually have `n`
+            // more rows to choose from, then this entire branch of the search is invalid, and can be pruned.
+            if col_header.cover_count > col_header.num_nodes {
+                return PickResult::SearchFailure;
+            }
+
+            let branch_factor = col_header.cover_count * col_header.num_nodes;
+            if min.is_none_or(|(_, min_bf)| branch_factor < min_bf) {
+                min = Some((col_index, branch_factor));
+            }
+
+            idx = self.node(idx).right;
         }
 
-        // Node was added.
-        true
+        // If there are no more columns, we have covered all the required criteria. We're done!
+        match min {
+            Some((col, _)) => PickResult::Next(col),
+            None => PickResult::SearchSuccess,
+        }
+    }
+
+    fn remove_row(&mut self, r: NodeIndex) {
+        self.row_header_mut(self.node(r).row).choose();
+
+        let mut j = r;
+        loop {
+            self.remove_up_down(j);
+
+            let header = self.col_header_for_node_mut(j);
+            header.num_nodes -= 1;
+            header.cover_count -= 1;
+            if header.cover_count == 0 {
+                self.remove_column(self.node(j).col);
+            }
+
+            j = self.node(j).right;
+            if j == r {
+                break;
+            }
+        }
+    }
+
+    fn remove_column(&mut self, col: ColIndex) {
+        let head = self.col_header(col).node;
+
+        // This column has received its last required "covering." So it gets removed from the header list.
+        self.remove_left_right(head);
+
+        // Also, all remaining rows in this column now need to be removed from their other columns. This does *not*
+        // cover those columns; it means those columns can no longer select those rows.
+        let mut r = self.node(head).down;
+        while r != head {
+            let mut j = self.node(r).right;
+            while j != r {
+                self.remove_up_down(j);
+                self.col_header_for_node_mut(j).num_nodes -= 1;
+                j = self.node(j).right;
+            }
+            r = self.node(r).down;
+        }
+    }
+
+    fn restore_row(&mut self, r: NodeIndex) {
+        self.row_header_mut(self.node(r).row).unchoose();
+
+        let mut j = r;
+        loop {
+            let header = self.col_header_for_node_mut(j);
+            header.num_nodes += 1;
+            header.cover_count += 1;
+            if header.cover_count == 1 {
+                self.restore_column(self.node(j).col);
+            }
+
+            self.restore_up_down(j);
+
+            j = self.node(j).left;
+            if j == r {
+                break;
+            }
+        }
+    }
+
+    fn restore_column(&mut self, col: ColIndex) {
+        let head = self.col_header(col).node;
+
+        let mut r = self.node(head).up;
+        while r != head {
+            let mut j = self.node(r).left;
+            while j != r {
+                self.restore_up_down(j);
+                self.col_header_for_node_mut(j).num_nodes += 1;
+                j = self.node(j).left;
+            }
+            r = self.node(r).up;
+        }
+
+        self.restore_left_right(head);
     }
 }
