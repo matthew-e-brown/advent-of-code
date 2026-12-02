@@ -106,15 +106,42 @@ fn build_matrix(region: &Region, shapes: &[PresentShape]) -> (Matrix, Vec<RowLab
 
     let mut row_labels = Vec::<RowLabel>::new();
 
-    // We have:
+    /*
+     * I did some testing with hardcoded initial capacities to see how much pre-allocating space affects construction
+     * time. Answer: A LOT!
+     *
+     * With only column headers preallocated, construction time is ~2s on average. With nothing preallocated, it's about
+     * ~2.2s. Pre-allocating to the maximum size seen in our test data (103776 rows, 674544 internal nodes) brings the
+     * overall construction time all the way down to ~1s! Twice as fast! So it's definitely worth figuring out the math
+     * for the number of rows.
+     *
+     * Additionally, throwing a `shrink_to_fit()` at the end does not appear to noticeably increase overall construction
+     * time by much of anything. So even if our math is a little bit off and it does not correctly account for
+     * odd-shaped presents that poke off the sides in odd ways, anything we miss at the end should go away without
+     * consequence.
+     */
+
+    // For columns, we have:
     // - One required column for each of the present shapes, each with a cover-count from that specific region.
     // - One optional column, with a cover-count of 1, for each tile in the region.
     let num_cols = shapes.len() + region.width() * region.height();
 
+    // For rows, we have:
+    // - [TODO] Too tired to re-do/re-remember this derivation right now.
+    let num_rows = /* TEMP: */ 103776;
+
+    // For nodes, we have:
+    // - One node for every tile within each shape (i.e., its "surface area"). The number of nodes per row changes
+    //   depending on the specific present shape that the current row refers to.
+    // - Averaging the surface area of all shapes and multiplying by the number of rows gives us the right number.
+    // - To avoid trying to multiply by e.g., 6.5 instead of an integer, we can do the multiplication with `num_rows`
+    //   before dividing.
+    let num_nodes = shapes.iter().map(|s| s.surface_area()).sum::<usize>() * num_rows / shapes.len();
+
     let shape_cols = (0..shapes.len()).map(|i| NewColumn::required().cover_count(region.counts()[i]));
     let tile_cols = NewColumn::optional().repeat(region.width() * region.height());
 
-    let mut matrix = Matrix::new_with_caps(num_cols, 0, 0)
+    let mut matrix = Matrix::new_with_caps(num_cols, num_rows, num_nodes + num_cols + 1)
         .with_columns(shape_cols)
         .with_columns(tile_cols);
 
@@ -141,6 +168,7 @@ fn build_matrix(region: &Region, shapes: &[PresentShape]) -> (Matrix, Vec<RowLab
         }
     }
 
+    matrix.shrink_to_fit();
     (matrix, row_labels, start_time.elapsed())
 }
 
