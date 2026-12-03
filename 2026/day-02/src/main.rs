@@ -1,87 +1,70 @@
 use std::cmp::Ordering;
 
 fn main() {
-    let instructions = aoc_utils::puzzle_input()
-        .chars()
-        .map(|c| match c {
-            'r' => 0,
-            'o' => 1,
-            'y' => 2,
-            'g' => 3,
-            'b' => 4,
-            'v' => 5,
-            c => panic!("invalid color character {c} in puzzle input"),
-        })
-        .collect::<Vec<usize>>();
+    let input = aoc_utils::puzzle_input().chars().map(|c| match c {
+        'r' => 0,
+        'o' => 1,
+        'y' => 2,
+        'g' => 3,
+        'b' => 4,
+        'v' => 5,
+        _ => panic!("invalid color {c} in puzzle input"),
+    });
 
-    let p1 = part1(instructions.iter().copied());
-    let p2 = part2(instructions);
+    // Needed for part 2: gather counts of how many of each instruction there are.
+    let mut counts = [0usize; 6];
 
-    println!("Total distance moved (part 1): {p1}");
-    println!("Maximum rearranged distance (part 2): {p2}");
-}
-
-fn part1(input: impl IntoIterator<Item = usize>) -> usize {
+    let mut dst1 = 0;
     let mut curr = 0;
-    let mut dist = 0;
-
     for next in input {
-        // Could have just done `(6 + next - curr) % 6` for both lt/gt instead, but... this is prettier to look at lol.
-        dist += match curr.cmp(&next) {
-            // curr = next: always move 6
+        counts[next] += 1;
+        // Bottom two branches could both be done with `(next - curr) mod 6`, but this avoids doing a modulo/divide.
+        // I don't actually know if this is more performant or not. I imagine the difference is hilariously negligible.
+        dst1 += match curr.cmp(&next) {
+            // curr = next: always move 6.
             Ordering::Equal => 6,
-            // curr < next: moving forwards
+            // curr < next: moving forwards.
             Ordering::Less => next - curr,
-            // curr > next: moving "backwards" (wrapping around)
+            // curr > next: moving "backwards" (wrapping around).
             Ordering::Greater => 6 + next - curr,
         };
         curr = next;
     }
 
-    dist
-}
+    // Part 2:
+    //
+    // The furthest distance we can move is always to select the same colour we're already on. This will always result
+    // in us moving forwards by 6 spaces. The Elves' algorithm is to greedily select the maximal distance every time,
+    // which means we are always going to start by selecting all of our 'r' instructions first. So we're always gonna
+    // start by moving `6r` steps forwards (where `r` is our count of 'r' instructions).
+    //
+    // This will leave us standing on an 'r', at which point the next best instruction to take would be 'v', since
+    // that's 5 away from 'r'. This will have us move forward by 5 once, and then move forward by 6 `v - 1` times. After
+    // that, the same thing would happen: 'b' is 5 away (wrapping around) from 'v', and so we will again move forward by
+    // a total of `5 + 6(b - 1)`.
+    //
+    // Of course, we can't just run this expression over all 6 colours; if any of our colours have a count of 0, then
+    // our `5 + 6(x - 1)` expression will break (it'd either panic on underflow, or simply yield the wrong value). In
+    // reality, if a colour was missing from our program, we would just have to move onto the next one. But, in that
+    // case, instead of moving forward by `5 + 6(x - 1)`, we would have to move forward by `4 + 6(x + 1)`. If two
+    // colours in a row had a count of 0, we'd have `3 + (6x + 1)`. The length of this first step forward given by the
+    // "distance" (exactly as computed in part 1) between the next colour and the last valid (non-zero) colour (which
+    // will always be where we're currently standing, since we used all of that particular colour jumping forward by 6).
+    //
+    // NB: To avoid an edge-case on the first iteration, where `curr = 0` and `next = 5`, we can simply start `curr` at
+    // 6. This is mathematically equivalent, and means all iterations fall into the `curr > next` case. Again, we could
+    // have just used `(next - curr) mod 6` (signed), or `(6 + next - curr) % 6` (unsigned)... but this is tidier, IMO.
 
-fn part2(input: impl IntoIterator<Item = usize>) -> usize {
-    // Build a list of counts for each index
-    let mut counts = [0; 6];
-    for inst in input {
-        counts[inst] += 1;
-    }
-
-    // Now, we always select the color (index) which moves us forward the most.
-    //
-    // When sitting on a given color, the furthest we can move is always picking that same color. Since doing so will
-    // always move us back onto the same colour, and the next furthest choice will be to repeat the same step again, we
-    // will always end up consuming all of the instructions for a given colour at once. For example, since we start at
-    // `r`, if we have 100 total `r` instructions in our program, we will always start by moving forwards 6 spaces 100
-    // times, or 600 spaces total.
-    //
-    // Once we have exhausted all of `r` instructions in our list, the next furthest choice would be to move to `v`
-    // (assuming we have at least one `v` in our list). This would move us forwards by 5. Once we've done that, we again
-    // want to step forwards once for every remaining `v` in the list; each time, moving by 6 spaces. So, in total, that
-    // means we'll have moved `(6r) + (5 + 6(v - 1))` spaces.
-    //
-    // Then, we'll move onto the next colour, which is furthest from `v`, (again with a distance of five), which is `b`.
-    // However, my *particular* input doesn't have any `b`s. So attempting to use our `(5 + 6(b - 1))` formula won't
-    // work; we'll get an extra 5, not to mention an underflow on `b - 1`. Instead, we will have to step forwards to
-    // `g`. Moving from `v -> g` is a distance of only 4; but it'll be followed by that same move of `6(g - 1)` spaces
-    // forwards.
-    //
-    // The size of the initial step before our step of `6(x - 1)` is given by the distance between our current colour
-    // and the next valid (non-zero) colour. Since we're always stepping backwards, this distance is `6 + next - curr`
-    // (from part 1). The only catch is that, on the first iteration, `curr` is zero and `next` is 5; this gives a
-    // distance of 11 instead of 5. We could just do this math mod 6... or we can pretend to start `curr` as 6; this is
-    // functionally equivalent, since `curr` is never actually used to index anything.
-
-    let mut dist = 6 * counts[0];
+    let mut dst2 = 6 * counts[0];
     let mut curr = 6;
     for next in (1..6).rev() {
         let c = counts[next];
         if c > 0 {
-            dist += (6 + next - curr) + 6 * (c - 1);
+            dst2 += (6 + next - curr) + 6 * (c - 1);
             curr = next;
         }
     }
 
-    dist
+    println!("Total distance moved (part 1): {dst1}");
+    println!("Maximum rearranged distance (part 2): {dst2}");
 }
