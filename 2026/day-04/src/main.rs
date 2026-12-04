@@ -1,6 +1,9 @@
 fn main() {
-    let barcodes = aoc_utils::puzzle_input().lines().map(|line| {
-        line.chars()
+    let input = aoc_utils::puzzle_input();
+    let mut combined_barcode = Vec::with_capacity(input.len());
+    let barcodes = input.lines().map(|line| {
+        let code = line
+            .chars()
             .map(|c| match c {
                 'r' => b'r',
                 'o' => b'o',
@@ -11,15 +14,16 @@ fn main() {
                 '?' => b'?',
                 _ => panic!("invalid char {c} in puzzle input"),
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        combined_barcode.extend_from_slice(&code);
+        code
     });
 
-    let mut total_length = 0;
-    for barcode in barcodes {
-        total_length += solve_barcode(&barcode);
-    }
+    let min_for_all = barcodes.map(|code| solve_barcode(&code)).sum::<usize>();
+    let min_for_one = solve_barcode(&combined_barcode);
 
-    println!("Total length of all minimum-length programs (part 1): {total_length}");
+    println!("Total length of all minimum-length programs (part 1): {min_for_all}");
+    println!("Minimum length for combined barcode (part 2): {min_for_one}");
 }
 
 /// Finds the length of the smallest program required to print the given barcode.
@@ -64,7 +68,7 @@ fn solve_barcode(barcode: &[u8]) -> usize {
                     (b'?', t) => candidate[i] = t,
                     // Otherwise, the pattern can only work if the two are equal.
                     (x, y) if x != y => continue 's,
-                    (_, _) => {}
+                    (_, _) => {},
                 }
             }
         }
