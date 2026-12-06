@@ -11,6 +11,12 @@ pub struct Screen {
     digits: Digits,
 }
 
+impl Default for Screen {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Screen {
     pub fn new() -> Self {
         Self { digits: Digits::zero() }
@@ -23,6 +29,22 @@ impl Screen {
 
     pub fn as_num(&self) -> u32 {
         self.digits.to_num()
+    }
+
+    pub fn with_button(mut self, button: Button) -> Self {
+        self.apply_button(button);
+        self
+    }
+
+    pub fn apply_button(&mut self, button: Button) {
+        match button {
+            Button::Append(x) => self.append(x),
+            Button::Multiply(x) => self.multiply(x),
+            Button::Divide(x) => self.divide(x),
+            Button::Replace(rep) => self.replace(rep),
+            Button::Octal => self.octal(),
+            Button::Backspace => self.backspace(),
+        }
     }
 
     /// Appends the digits of another number onto the right-hand side of this one.

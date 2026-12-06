@@ -1,16 +1,15 @@
 mod microwave;
 
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Display;
 
 use aoc_utils::vprintln;
 
 use self::microwave::{Button, Screen};
 
-// cspell:words bksp
-
 fn main() {
-    let buttons: Vec<Button> = aoc_utils::puzzle_input()
+    let all_buttons: Vec<Button> = aoc_utils::puzzle_input()
         .split_whitespace()
         .map(|s| match s.parse() {
             Ok(button) => button,
@@ -18,64 +17,56 @@ fn main() {
         })
         .collect();
 
+    // We want to figure out all possible numbers that could be created by pressing *any number* of buttons. This
+    // includes repeat button presses; so, in theory, a sequence of button presses could be infinitely long. The only
+    // thing that prevents a sequence from reaching infinite length is the fact that the screen is capped at 4-digits
+    // long. This means that all sequences will eventually reach a point where all possible buttons will either do
+    // nothing or result in a value we have already seen before.
+    //
+    // Since we want to explore arbitrary-length button sequences, rather than using some itertools permutations thing,
+    // we'll just use a BFS.
+
     // I wanna be able to display the output exactly as it appears in the example (for no reason other than it would
-    // make me happy), so I'll keep track of the specific set of combinations that gave each display value.
-    let mut distinct_values = BTreeMap::<Screen, Vec<Button>>::new();
+    // make me happy), so I'll keep track of the specific set of combinations that gave each display value. It would
+    // almost certainly be faster to use a HashMap in this case because we're doing *so* many checks, but... I want them
+    // to appear in order!
+    let mut seen = BTreeMap::<Screen, Box<[Button]>>::new();
+    let mut queue = VecDeque::<(Screen, Vec<Button>)>::new();
 
-    // Start with zero buttons:
-    let combo = vec![];
-    let value = push_buttons(&combo);
-    distinct_values.insert(value, combo);
+    // Start with the empty sequence.
+    queue.push_back((Screen::new(), Vec::new()));
 
-    // All combinations of "at most 3" buttons. If this was "at most N" buttons, I'd have to write some funky recursive
-    // cartesian-product helper thing, or give in and import itertools. But here I can just use some for loops... Since
-    // I want to also include all combinations of length 1 and 2,
-    for i in 0..buttons.len() {
-        let combo = vec![buttons[i]];
-        let value = push_buttons(&combo);
-        distinct_values.entry(value).or_insert(combo);
-
-        for j in 0..buttons.len() {
-            let combo = vec![buttons[i], buttons[j]];
-            let value = push_buttons(&combo);
-            distinct_values.entry(value).or_insert(combo);
-
-            for k in 0..buttons.len() {
-                let combo = vec![buttons[i], buttons[j], buttons[k]];
-                let value = push_buttons(&combo);
-                distinct_values.entry(value).or_insert(combo);
-            }
+    while let Some((screen, mut sequence)) = queue.pop_front() {
+        match seen.entry(screen) {
+            // If we've already seen this screen before (from a previous iteration), we don't need to bother exploring.
+            Entry::Occupied(_) => continue,
+            Entry::Vacant(entry) => {
+                // We haven't seen this screen yet! Add it to the map, and then queue all follow-up paths.
+                entry.insert(sequence.clone().into_boxed_slice());
+                for &button in &all_buttons {
+                    sequence.push(button);
+                    queue.push_back((screen.with_button(button), sequence.clone()));
+                    sequence.pop();
+                }
+            },
         }
     }
 
     // Now we just need to sum them up.
-    let mut distinct_sum = 0;
-    for (value, combo) in distinct_values {
-        vprintln!(1, "{value}: {}", ButtonCombo(&combo));
-        distinct_sum += value.as_num();
-    }
+    let mut sum_all = 0;
+    let mut sum_lt3 = 0;
+    for (screen, combo) in seen {
+        vprintln!(1, "{screen}: {}", ButtonCombo(&combo));
 
-    println!("Sum of every number reachable with at least 3 button presses (part 1): {distinct_sum}");
-}
-
-fn push_buttons(buttons: &[Button]) -> Screen {
-    vprintln!(2, "{}", ButtonCombo(buttons));
-
-    let mut screen = Screen::new();
-
-    for button in buttons {
-        vprintln!(2, "\tApplying {button} to {screen}");
-        match *button {
-            Button::Append(x) => screen.append(x),
-            Button::Multiply(x) => screen.multiply(x),
-            Button::Divide(x) => screen.divide(x),
-            Button::Replace(rep) => screen.replace(rep),
-            Button::Octal => screen.octal(),
-            Button::Backspace => screen.backspace(),
+        if combo.len() <= 3 {
+            sum_lt3 += screen.as_num() as usize;
         }
+
+        sum_all += screen.as_num() as usize;
     }
 
-    screen
+    println!("Sum of reachable with <=3 button presses (part 1): {sum_lt3}");
+    println!("Sum of reachable with any number of presses (part 2): {sum_all}");
 }
 
 /// [`Display`] wrapper for a list of buttons that prints without any `[]` around the outer list.
