@@ -21,12 +21,12 @@ impl Screen {
         self.digits.as_str()
     }
 
-    pub fn as_num(&self) -> usize {
+    pub fn as_num(&self) -> u32 {
         self.digits.to_num()
     }
 
     /// Appends the digits of another number onto the right-hand side of this one.
-    pub fn append(&mut self, other: usize) {
+    pub fn append(&mut self, other: u32) {
         // If the other number is larger than 9999, this will truncate it to its bottom 4 digits.
         // That'll then shift all 4 of the current digits out as we expect.
         let other = Digits::from_num(other);
@@ -40,7 +40,7 @@ impl Screen {
     }
 
     /// Multiply the number on this display by another.
-    pub fn multiply(&mut self, rhs: usize) {
+    pub fn multiply(&mut self, rhs: u32) {
         let prod = self.digits.to_num() * rhs;
         match Digits::try_from_num(prod) {
             Some(result) => self.digits = result,
@@ -49,7 +49,7 @@ impl Screen {
     }
 
     /// Divide the number on this display by another.
-    pub fn divide(&mut self, rhs: usize) {
+    pub fn divide(&mut self, rhs: u32) {
         let quot = self.digits.to_num() / rhs;
         match Digits::try_from_num(quot) {
             Some(result) => self.digits = result,
@@ -102,9 +102,9 @@ impl Display for Screen {
 /// The buttons on a Fancy Microwave.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub enum Button {
-    Append(usize),
-    Multiply(usize),
-    Divide(usize),
+    Append(u32),
+    Multiply(u32),
+    Divide(u32),
     Replace(Replace),
     Octal,
     Backspace,
@@ -253,11 +253,11 @@ impl Digits {
         &buf[4 - len..]
     }
 
-    pub fn to_num(self) -> usize {
-        (self.0[0] - b'0') as usize * 1000
-            + (self.0[1] - b'0') as usize * 100
-            + (self.0[2] - b'0') as usize * 10
-            + (self.0[3] - b'0') as usize * 1
+    pub fn to_num(self) -> u32 {
+        (self.0[0] - b'0') as u32 * 1000
+            + (self.0[1] - b'0') as u32 * 100
+            + (self.0[2] - b'0') as u32 * 10
+            + (self.0[3] - b'0') as u32 * 1
     }
 
     fn to_be_u32(self) -> u32 {
@@ -290,12 +290,12 @@ impl Digits {
         Digits(u32::to_be_bytes(int))
     }
 
-    pub fn try_from_num(num: usize) -> Option<Self> {
+    pub fn try_from_num(num: u32) -> Option<Self> {
         if num <= 9999 { Some(Digits::from_num(num)) } else { None }
     }
 
     /// Creates a new [`Digits`] out of the lowest 4 digits of a number.
-    pub fn from_num(num: usize) -> Self {
+    pub fn from_num(num: u32) -> Self {
         Digits([
             ((num / 1000) % 10) as u8 + b'0',
             ((num / 100) % 10) as u8 + b'0',
