@@ -139,6 +139,9 @@ pub struct Replace {
     b: u8,
 }
 
+// I just felt like doing a full proper FromStr impl today instead of parsing in main like the last few days.
+// Writing these is kinda cathartic to me. They're fun! :3
+
 #[derive(Debug, thiserror::Error)]
 pub enum ParseButtonError {
     #[error("invalid button: button has no label")]

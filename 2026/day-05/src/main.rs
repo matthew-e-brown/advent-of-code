@@ -52,7 +52,8 @@ fn main() {
         }
     }
 
-    // Now we just need to sum them up.
+    // Now we just need to sum them up. If we were trying to be fast, we would just do this summing during the
+    // traversal, but again, I wanted to print these all nice like in the example :P
     let mut sum_all = 0;
     let mut sum_lt3 = 0;
     for (screen, combo) in seen {
