@@ -79,6 +79,12 @@ impl<'a> Map<'a> {
             return Some(pos);
         }
 
+        // [TODO]
+        // - Add verbose printing to see where we're going and why we're hanging. It's very interesting to me that it
+        //   doesn't even fail: it actually just runs forever.
+        // - Current hunch: might wanna try cycle detection? Keep track of a hashset of nodes we're currently trying to
+        //   solve so we can skip their hints?
+
         // Okay, we don't know where this one is yet. What *do* we know? We'll look at the first hint in our list and
         // attempt to resolve that hint recursively. If we don't get anywhere with that, we try the next one. To avoid a
         // recursive call looping back around and attempting to resolve the same hint as an earlier call, we will fully
@@ -86,16 +92,16 @@ impl<'a> Map<'a> {
         // the back of the queue and return up the callstack; hopefully, a later branch of the recursion will find
         // something we missed.
         //
-        // NB: We have to do this loop a bit strangely to avoid holding onto `self` or `self.hints` for too long across
-        // loop boundaries.
+        // NB: We have to do this loop a bit strangely to avoid holding onto `self` or `self.hints` across recursive
+        // calls and loop boundaries.
         let n_hints = self.hints.get(name)?.len();
         let mut idx = 0;
-        let mut resolved = None;
         while idx < n_hints {
             // (tbh, I have no idea if this circular queue thing is even gonna work yet... we're totally winging this.)
             // (atm... it looks like nope. I think I've got an infinite loop here. But no stack overflow, shockingly?)
             let hint = self.hints.get_mut(name)?.pop_front()?;
 
+            let mut resolved = None;
             match hint {
                 Hint::RelativeTo { dx, dy, to } => {
                     if let Some((x, y)) = self.resolve(to) {
