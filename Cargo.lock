@@ -302,6 +302,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aoc2026_08"
+version = "0.1.0"
+dependencies = [
+ "aoc_utils",
+ "thiserror",
+]
+
+[[package]]
 name = "aoc_utils"
 version = "0.1.0"
 dependencies = [
