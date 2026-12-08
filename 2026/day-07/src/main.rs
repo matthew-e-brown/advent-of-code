@@ -1,5 +1,5 @@
 mod input;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use self::input::{Direction, Instruction};
 
@@ -12,137 +12,127 @@ fn main() {
             Err(err) => panic!("invalid instruction on line {}: {err}", i + 1),
         });
 
-    let mut map = Map::new();
-    for Instruction { name, direction: desc } in instructions {
-        // We don't have a complete enough picture with just the instructions in the input alone. We need to extrapolate
-        // a bit more information out of what we're given:
-        //
-        // - `A is +X,+Y from B` -> also implies `B is -X,-Y from A`
-        // - `A is between B and C` -> also implies that:
-        //   - We can find `B` by adding the vector `C->A` to `A`;
-        //   - We can find `C` by adding the vector `B->A` to `A`.
-        //   - If any two of these points are known, we can solve for the last one.
-        //
-        // [TODO] Do I combine all the instructions into one knowledge-base as I build out my map? Or do I wait and do
-        // it while searching for the shovel?
+    let mut map = Map::from_instructions(instructions);
+
+    match map.resolve("SHOVEL") {
+        Some((x, y)) => println!("Coordinates of 'SHOVEL' (part 1): {x},{y}"),
+        None => eprintln!("failed to find 'SHOVEL' coordinates"),
+    };
+
+    match map.resolve("X") {
+        Some((x, y)) => println!("Coordinates of 'X' (part 2): {x},{y}"),
+        None => eprintln!("failed to find 'X' coordinates"),
     }
-
-    // println!("Shovel position (part 1): {sx},{sy}");
 }
 
-pub struct Map<'a> {
-    positions_by_name: HashMap<&'a str, Position<'a>>,
-    names_by_position: HashMap<(isize, isize), Vec<&'a str>>, // Maybe?
-}
-
-#[derive(Debug, Clone)]
-enum Position<'a> {
-    Known((isize, isize)),
-    Unknown(Vec<UnknownPos<'a>>),
+struct Map<'a> {
+    known: HashMap<&'a str, (isize, isize)>,
+    hints: HashMap<&'a str, VecDeque<Hint<'a>>>,
 }
 
 #[derive(Debug, Clone, Copy)]
-enum UnknownPos<'a> {
-    Relative { dx: isize, dy: isize, from: &'a str },
-    Midpoint { a: &'a str, b: &'a str },
+enum Hint<'a> {
+    RelativeTo { dx: isize, dy: isize, to: &'a str },
+    MidpointOf { a: &'a str, b: &'a str },
+    AcrossFrom { from: &'a str, mid: &'a str },
 }
 
 impl<'a> Map<'a> {
-    pub fn new() -> Self {
-        Self {
-            positions_by_name: HashMap::new(),
-            names_by_position: HashMap::new(),
+    pub fn from_instructions(instructions: impl IntoIterator<Item = Instruction<'a>>) -> Self {
+        let mut known = HashMap::<&str, (isize, isize)>::new();
+        let mut hints = HashMap::<&str, VecDeque<Hint>>::new();
+
+        for Instruction { name, direction } in instructions {
+            // We don't have a complete enough picture with just the instructions in the input alone. We need to
+            // extrapolate a bit more information out of what we're given.
+            match direction {
+                Direction::IsAt { x, y } => {
+                    known.insert(name, (x, y));
+                },
+                Direction::IsFrom { dx, dy, from } => {
+                    // `A is +X,+Y from B` -> also implies `B is -X,-Y from A`
+                    let name_to_from = Hint::RelativeTo { dx, dy, to: from };
+                    let from_to_name = Hint::RelativeTo { dx: -dx, dy: -dy, to: name };
+                    hints.entry(name).or_default().push_back(name_to_from);
+                    hints.entry(from).or_default().push_back(from_to_name);
+                },
+                Direction::IsBetween { a, b } => {
+                    hints.entry(name).or_default().push_back(Hint::MidpointOf { a, b });
+                    // - `A is between B and C` -> also implies that:
+                    //   - We can find `B` by adding the vector `C->A` to `A`;
+                    //   - We can find `C` by adding the vector `B->A` to `A`.
+                    //   - If any two of these points are known, we can solve for the last one.
+                    let across_from_b = Hint::AcrossFrom { from: b, mid: name };
+                    let across_from_a = Hint::AcrossFrom { from: a, mid: name };
+                    hints.entry(a).or_default().push_back(across_from_b);
+                    hints.entry(b).or_default().push_back(across_from_a);
+                },
+            }
         }
+
+        Self { known, hints }
     }
 
-    pub fn add_instruction(&mut self, instruction: Instruction) {
-        todo!()
-    }
-
-    pub fn find(&mut self, name: &str) -> Option<(isize, isize)> {
-        todo!()
-    }
-}
-
-
-/*
-
-#[derive(Debug, Clone)]
-pub struct Instruction<'a> {
-    pub label: &'a str,
-    pub location: Location<'a>,
-}
-
-#[derive(Debug, Clone)]
-pub enum Location<'a> {
-    Known { x: isize, y: isize },
-    Relative { dx: isize, dy: isize, from: &'a str },
-    Midpoint { a: &'a str, b: &'a str },
-}
-
-fn parse_input<'a>(input: &'a str) -> impl Iterator<Item = Result<Instruction<'a>, Box<dyn Error>>> + 'a {
-    let re_at = Regex::new(r"^([A-Z]+) is at (-?\d+),(-?\d+)$").unwrap();
-    let re_rel = Regex::new(r"^([A-Z]+) is ([-+]\d+),([-+]\d+) from ([A-Z]+)$").unwrap();
-    let re_between = Regex::new(r"^([A-Z]+) is between ([A-Z]+) and ([A-Z]+)$").unwrap();
-    input.lines().enumerate().map(move |(i, line)| -> Result<Instruction<'_>, _> {
-        let i = i + 1;
-        // Attempt each of the three regexes one after another:
-        if let Some((_match, [label, x, y])) = re_at.captures(line).map(|caps| caps.extract()) {
-            let x = x.parse().map_err(|e| format!("invalid integer on line {i}: {e}"))?;
-            let y = y.parse().map_err(|e| format!("invalid integer on line {i}: {e}"))?;
-            let location = Location::Known { x, y };
-            Ok(Instruction { label, location })
-        } else if let Some((_match, [label, dx, dy, from])) = re_rel.captures(line).map(|caps| caps.extract()) {
-            let dx = dx.parse().map_err(|e| format!("invalid integer on line {i}: {e}"))?;
-            let dy = dy.parse().map_err(|e| format!("invalid integer on line {i}: {e}"))?;
-            let location = Location::Relative { dx, dy, from };
-            Ok(Instruction { label, location })
-        } else if let Some((_match, [label, a, b])) = re_between.captures(line).map(|caps| caps.extract()) {
-            let location = Location::Midpoint { a, b };
-            Ok(Instruction { label, location })
-        } else {
-            Err(format!("unknown instruction on line {i}: {line}"))?
+    /// Recursively solves for the location of the given name. If it is not currently known, `None` is returned.
+    pub fn resolve(&mut self, name: &'a str) -> Option<(isize, isize)> {
+        if let Some(&pos) = self.known.get(name) {
+            return Some(pos);
         }
-    })
-}
 
-fn search<'a>(goal: &'a str, map: &HashMap<&'a str, Vec<Location>>, indent: usize) -> Option<(isize, isize)> {
-    let possible_locations = match map.get(goal) {
-        Some(possibles) => possibles,
-        None => {
-            vprintln!(1, "{goal} is not in the map.");
-            return None;
-        },
-    };
+        // Okay, we don't know where this one is yet. What *do* we know? We'll look at the first hint in our list and
+        // attempt to resolve that hint recursively. If we don't get anywhere with that, we try the next one. To avoid a
+        // recursive call looping back around and attempting to resolve the same hint as an earlier call, we will fully
+        // remove it from the list. If we fail to find anything in the current branch, we simply put the hint back in
+        // the back of the queue and return up the callstack; hopefully, a later branch of the recursion will find
+        // something we missed.
+        //
+        // NB: We have to do this loop a bit strangely to avoid holding onto `self` or `self.hints` for too long across
+        // loop boundaries.
+        let n_hints = self.hints.get(name)?.len();
+        let mut idx = 0;
+        let mut resolved = None;
+        while idx < n_hints {
+            // (tbh, I have no idea if this circular queue thing is even gonna work yet... we're totally winging this.)
+            // (atm... it looks like nope. I think I've got an infinite loop here. But no stack overflow, shockingly?)
+            let hint = self.hints.get_mut(name)?.pop_front()?;
 
-    for location in possible_locations {
-        let (x, y) = match location {
-            &Location::Known { x, y } => {
-                vprintln!(1, "{:indent$}{goal} is at {x},{y}", "");
-                (x, y)
-            },
-            &Location::Relative { dx, dy, from } => {
-                vprintln!(1, "{:indent$}{goal} is {dx:+},{dy:+} from {from}", "");
-                let Some((x, y)) = search(from, map, indent + 4) else {
-                    continue;
-                };
-                (x + dx, y + dy)
-            },
-            &Location::Midpoint { a, b } => {
-                vprintln!(1, "{:indent$}{goal} is between {a} and {b}", "");
-                let Some((ax, ay)) = search(a, map, indent + 4) else {
-                    continue;
-                };
-                let Some((bx, by)) = search(b, map, indent + 4) else {
-                    continue;
-                };
-                (isize::midpoint(ax, bx), isize::midpoint(ay, by))
-            },
-        };
+            match hint {
+                Hint::RelativeTo { dx, dy, to } => {
+                    if let Some((x, y)) = self.resolve(to) {
+                        resolved = Some((x + dx, y + dy));
+                    }
+                },
+                Hint::MidpointOf { a, b } => {
+                    let a = self.resolve(a);
+                    let b = self.resolve(b);
+                    if let Some(((ax, ay), (bx, by))) = a.zip(b) {
+                        let x = ax.midpoint(bx);
+                        let y = ay.midpoint(by);
+                        resolved = Some((x, y));
+                    }
+                },
+                Hint::AcrossFrom { from, mid } => {
+                    let from = self.resolve(from);
+                    let mid = self.resolve(mid);
+                    if let Some(((from_x, from_y), (mid_x, mid_y))) = from.zip(mid) {
+                        let dx = mid_x - from_x;
+                        let dy = mid_y - from_y;
+                        resolved = Some((mid_x + dx, mid_y + dy));
+                    }
+                },
+            }
 
-        return Some((x, y));
+            self.hints.get_mut(name)?.push_back(hint);
+            idx += 1;
+
+            if let Some(pos) = resolved {
+                // Huzzah, we found something! We can formally save this position and return it.
+                self.known.insert(name, pos);
+                return Some(pos);
+            }
+        }
+
+        // Didn't find anything yet...
+        None
     }
-
-    None
 }
-*/

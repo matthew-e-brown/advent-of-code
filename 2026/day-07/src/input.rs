@@ -63,10 +63,7 @@ impl<'a> Instruction<'a> {
             let a = parser.parse::<tok::Ident>()?;
             let _ = parser.parse::<tok::And>()?;
             let b = parser.parse::<tok::Ident>()?;
-            Direction::IsBetween {
-                a: a.as_str(),
-                b: b.as_str(),
-            }
+            Direction::IsBetween { a: a.as_str(), b: b.as_str() }
         } else if let Some(dx) = parser.try_parse::<tok::Int>() {
             let _ = parser.parse::<tok::Comma>()?;
             let dy = parser.parse::<tok::Int>()?;
@@ -271,7 +268,7 @@ mod tok {
                 length += 1;
             }
 
-            match parser.advance_while(|c| c.is_ascii_digit()) {
+            match fork.advance_while(|c| c.is_ascii_digit()) {
                 Some(str) => length += str.len(),
                 None => return Err(parser.expected("int")),
             }
