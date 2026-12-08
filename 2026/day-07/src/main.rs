@@ -1,31 +1,71 @@
+mod input;
 use std::collections::HashMap;
-use std::error::Error;
 
-use aoc_utils::regex::Regex;
-use aoc_utils::vprintln;
+use self::input::{Direction, Instruction};
 
 fn main() {
-    let input = parse_input(aoc_utils::puzzle_input()).map(|res| match res {
-        Ok(inst) => inst,
-        Err(err) => panic!("{err}"),
-    });
+    let instructions = aoc_utils::puzzle_input()
+        .lines()
+        .enumerate()
+        .map(|(i, line)| match Instruction::parse(line) {
+            Ok(inst) => inst,
+            Err(err) => panic!("invalid instruction on line {}: {err}", i + 1),
+        });
 
-    let mut map = HashMap::new();
-    for Instruction { label, location } in input {
-        map.entry(label).or_insert(Vec::new()).push(location);
+    let mut map = Map::new();
+    for Instruction { name, direction: desc } in instructions {
+        // We don't have a complete enough picture with just the instructions in the input alone. We need to extrapolate
+        // a bit more information out of what we're given:
+        //
+        // - `A is +X,+Y from B` -> also implies `B is -X,-Y from A`
+        // - `A is between B and C` -> also implies that:
+        //   - We can find `B` by adding the vector `C->A` to `A`;
+        //   - We can find `C` by adding the vector `B->A` to `A`.
+        //   - If any two of these points are known, we can solve for the last one.
+        //
+        // [TODO] Do I combine all the instructions into one knowledge-base as I build out my map? Or do I wait and do
+        // it while searching for the shovel?
     }
 
-    // Now we can (hopefully) just recursively resolve instructions, starting with SHOVEL...
-    // I'm worried that this'll lead to a stack overflow, and that we may want to cache known paths...
-    let (sx, sy) = match search("SHOVEL", &map, 0) {
-        Some(pos) => pos,
-        None => panic!("failed to find shovel position"),
-    };
-
-    println!("Shovel position (part 1): {sx},{sy}");
+    // println!("Shovel position (part 1): {sx},{sy}");
 }
 
-// Ugh... this code is *so* messy. Bleh.
+pub struct Map<'a> {
+    positions_by_name: HashMap<&'a str, Position<'a>>,
+    names_by_position: HashMap<(isize, isize), Vec<&'a str>>, // Maybe?
+}
+
+#[derive(Debug, Clone)]
+enum Position<'a> {
+    Known((isize, isize)),
+    Unknown(Vec<UnknownPos<'a>>),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum UnknownPos<'a> {
+    Relative { dx: isize, dy: isize, from: &'a str },
+    Midpoint { a: &'a str, b: &'a str },
+}
+
+impl<'a> Map<'a> {
+    pub fn new() -> Self {
+        Self {
+            positions_by_name: HashMap::new(),
+            names_by_position: HashMap::new(),
+        }
+    }
+
+    pub fn add_instruction(&mut self, instruction: Instruction) {
+        todo!()
+    }
+
+    pub fn find(&mut self, name: &str) -> Option<(isize, isize)> {
+        todo!()
+    }
+}
+
+
+/*
 
 #[derive(Debug, Clone)]
 pub struct Instruction<'a> {
@@ -35,9 +75,9 @@ pub struct Instruction<'a> {
 
 #[derive(Debug, Clone)]
 pub enum Location<'a> {
-    At { x: isize, y: isize },
-    Rel { dx: isize, dy: isize, from: &'a str },
-    Between { a: &'a str, b: &'a str },
+    Known { x: isize, y: isize },
+    Relative { dx: isize, dy: isize, from: &'a str },
+    Midpoint { a: &'a str, b: &'a str },
 }
 
 fn parse_input<'a>(input: &'a str) -> impl Iterator<Item = Result<Instruction<'a>, Box<dyn Error>>> + 'a {
@@ -50,15 +90,15 @@ fn parse_input<'a>(input: &'a str) -> impl Iterator<Item = Result<Instruction<'a
         if let Some((_match, [label, x, y])) = re_at.captures(line).map(|caps| caps.extract()) {
             let x = x.parse().map_err(|e| format!("invalid integer on line {i}: {e}"))?;
             let y = y.parse().map_err(|e| format!("invalid integer on line {i}: {e}"))?;
-            let location = Location::At { x, y };
+            let location = Location::Known { x, y };
             Ok(Instruction { label, location })
         } else if let Some((_match, [label, dx, dy, from])) = re_rel.captures(line).map(|caps| caps.extract()) {
             let dx = dx.parse().map_err(|e| format!("invalid integer on line {i}: {e}"))?;
             let dy = dy.parse().map_err(|e| format!("invalid integer on line {i}: {e}"))?;
-            let location = Location::Rel { dx, dy, from };
+            let location = Location::Relative { dx, dy, from };
             Ok(Instruction { label, location })
         } else if let Some((_match, [label, a, b])) = re_between.captures(line).map(|caps| caps.extract()) {
-            let location = Location::Between { a, b };
+            let location = Location::Midpoint { a, b };
             Ok(Instruction { label, location })
         } else {
             Err(format!("unknown instruction on line {i}: {line}"))?
@@ -66,7 +106,7 @@ fn parse_input<'a>(input: &'a str) -> impl Iterator<Item = Result<Instruction<'a
     })
 }
 
-fn search<'i: 'm, 'm>(goal: &'i str, map: &HashMap<&'i str, Vec<Location>>, indent: usize) -> Option<(isize, isize)> {
+fn search<'a>(goal: &'a str, map: &HashMap<&'a str, Vec<Location>>, indent: usize) -> Option<(isize, isize)> {
     let possible_locations = match map.get(goal) {
         Some(possibles) => possibles,
         None => {
@@ -77,19 +117,25 @@ fn search<'i: 'm, 'm>(goal: &'i str, map: &HashMap<&'i str, Vec<Location>>, inde
 
     for location in possible_locations {
         let (x, y) = match location {
-            &Location::At { x, y } => {
+            &Location::Known { x, y } => {
                 vprintln!(1, "{:indent$}{goal} is at {x},{y}", "");
                 (x, y)
             },
-            &Location::Rel { dx, dy, from } => {
+            &Location::Relative { dx, dy, from } => {
                 vprintln!(1, "{:indent$}{goal} is {dx:+},{dy:+} from {from}", "");
-                let Some((x, y)) = search(from, map, indent + 4) else { continue };
+                let Some((x, y)) = search(from, map, indent + 4) else {
+                    continue;
+                };
                 (x + dx, y + dy)
             },
-            &Location::Between { a, b } => {
+            &Location::Midpoint { a, b } => {
                 vprintln!(1, "{:indent$}{goal} is between {a} and {b}", "");
-                let Some((ax, ay)) = search(a, map, indent + 4) else { continue };
-                let Some((bx, by)) = search(b, map, indent + 4) else { continue };
+                let Some((ax, ay)) = search(a, map, indent + 4) else {
+                    continue;
+                };
+                let Some((bx, by)) = search(b, map, indent + 4) else {
+                    continue;
+                };
                 (isize::midpoint(ax, bx), isize::midpoint(ay, by))
             },
         };
@@ -99,3 +145,4 @@ fn search<'i: 'm, 'm>(goal: &'i str, map: &HashMap<&'i str, Vec<Location>>, inde
 
     None
 }
+*/
